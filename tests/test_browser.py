@@ -31,11 +31,38 @@ from scientific_slides.browser import (
     read_endpoint,
     wait_for,
 )
+from scientific_slides.exporter import (
+    executable_candidate_matches_platform,
+    find_executable,
+    platform_executables,
+)
 
 WEBSOCKET_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
 
 class BrowserDiscoveryTests(unittest.TestCase):
+    def test_browser_locations_are_selected_for_the_current_os_only(self) -> None:
+        names = ("browser",)
+        macos = ("/Applications/Browser.app/Contents/MacOS/browser",)
+        windows = (r"C:\Program Files\Browser\browser.exe",)
+        self.assertEqual(platform_executables(names, macos=macos, windows=windows, platform="linux"), names)
+        self.assertEqual(platform_executables(names, macos=macos, windows=windows, platform="darwin"), names + macos)
+        self.assertEqual(platform_executables(names, macos=macos, windows=windows, platform="win32"), names + windows)
+        self.assertFalse(executable_candidate_matches_platform(windows[0], platform="linux"))
+        self.assertFalse(executable_candidate_matches_platform(macos[0], platform="win32"))
+
+    def test_foreign_paths_are_never_probed_and_probe_errors_try_the_next_candidate(self) -> None:
+        windows_browser = r"C:\Program Files\Browser\browser.exe"
+        with mock.patch("scientific_slides.exporter.sys.platform", "linux"), \
+             mock.patch("scientific_slides.exporter.shutil.which") as which:
+            self.assertIsNone(find_executable((windows_browser,)))
+            which.assert_not_called()
+        with mock.patch(
+            "scientific_slides.exporter.shutil.which",
+            side_effect=[OSError("unreadable mount"), "/usr/bin/firefox"],
+        ):
+            self.assertEqual(find_executable(("broken-browser", "firefox")), "/usr/bin/firefox")
+
     def test_chromium_is_preferred_and_firefox_is_the_fallback(self) -> None:
         with mock.patch("scientific_slides.browser.find_executable", side_effect=["/usr/bin/chromium"]):
             self.assertEqual(find_browser(), ("chromium", "/usr/bin/chromium"))
@@ -47,6 +74,14 @@ class BrowserDiscoveryTests(unittest.TestCase):
             with self.assertRaises(RuntimeError) as error:
                 find_browser(purpose="Rendering slides")
         self.assertIn("Rendering slides needs Chrome, Chromium, Edge, or Firefox", str(error.exception))
+        self.assertIn("--browser", str(error.exception))
+
+    def test_probe_errors_end_with_the_friendly_missing_browser_message(self) -> None:
+        with mock.patch("scientific_slides.exporter.shutil.which", side_effect=OSError("unreadable mount")):
+            with self.assertRaises(RuntimeError) as error:
+                find_browser(purpose="Rendering slides")
+        self.assertIn("Rendering slides needs Chrome, Chromium, Edge, or Firefox", str(error.exception))
+        self.assertIn("--browser", str(error.exception))
 
     def test_named_browser_is_used_and_classified_by_its_program_name(self) -> None:
         with mock.patch("scientific_slides.browser.find_executable", return_value="/opt/firefox-esr/firefox-esr"):
@@ -71,6 +106,23 @@ class BrowserDiscoveryTests(unittest.TestCase):
                 ("firefox", "/usr/bin/firefox"),
             ])
             self.assertEqual(browser_candidates("firefox"), [("firefox", "/usr/bin/firefox")])
+
+    def test_candidate_identity_errors_skip_only_the_broken_browser(self) -> None:
+        installed = {"chromium": "/bad/chromium", "google-chrome": "/usr/bin/google-chrome"}
+        with mock.patch("scientific_slides.browser.find_executable", side_effect=lambda names: installed.get(names[0])), \
+             mock.patch(
+                 "scientific_slides.browser.os.path.realpath",
+                 side_effect=lambda path: (_ for _ in ()).throw(OSError("unreadable")) if path == "/bad/chromium" else path,
+             ):
+            self.assertEqual(browser_candidates(), [("chromium", "/usr/bin/google-chrome")])
+
+    def test_candidate_identity_errors_exhaust_to_the_friendly_message(self) -> None:
+        with mock.patch("scientific_slides.browser.find_executable", return_value="/bad/browser"), \
+             mock.patch("scientific_slides.browser.os.path.realpath", side_effect=OSError("unreadable")):
+            with self.assertRaises(RuntimeError) as error:
+                browser_candidates(purpose="Printing a PDF")
+        self.assertIn("Printing a PDF needs Chrome, Chromium, Edge, or Firefox", str(error.exception))
+        self.assertIn("--browser", str(error.exception))
 
     def test_no_candidates_is_the_usual_missing_browser_error(self) -> None:
         with mock.patch("scientific_slides.browser.find_executable", return_value=None):

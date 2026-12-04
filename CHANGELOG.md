@@ -209,6 +209,9 @@ adds focused controls for slide styling, diagrams, export, and recovery.
 
 ### Fixed
 
+- Probe only browser paths belonging to the current operating system, ignore
+  unusable candidates, and report the friendly `--browser` guidance instead of
+  treating foreign paths as relative files in the working directory.
 - Resize rotated overlays in their own local axes while keeping the opposite
   rotated corner fixed, so image handles track pointer motion predictably.
 - Keep slide-import galleries tall when their search controls are hidden, and

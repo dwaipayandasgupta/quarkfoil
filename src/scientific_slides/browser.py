@@ -34,14 +34,18 @@ import time
 from pathlib import Path
 from typing import Any, Iterator
 
-from .exporter import CHROMIUM_BROWSERS, find_executable
+from .exporter import CHROMIUM_BROWSERS, find_executable, platform_executables
 
 
-FIREFOX_BROWSERS = (
-    "firefox", "firefox-esr", "firefox-developer-edition",
-    "/Applications/Firefox.app/Contents/MacOS/firefox",
-    r"C:\Program Files\Mozilla Firefox\firefox.exe",
-    r"C:\Program Files (x86)\Mozilla Firefox\firefox.exe",
+FIREFOX_BROWSERS = platform_executables(
+    ("firefox", "firefox-esr", "firefox-developer-edition"),
+    macos=(
+        "/Applications/Firefox.app/Contents/MacOS/firefox",
+    ),
+    windows=(
+        r"C:\Program Files\Mozilla Firefox\firefox.exe",
+        r"C:\Program Files (x86)\Mozilla Firefox\firefox.exe",
+    ),
 )
 
 STARTUP_TIMEOUT_SECONDS = 60.0
@@ -54,6 +58,13 @@ class BrowserError(RuntimeError):
 
 class BrowserStartError(BrowserError):
     """The browser never became ready for automation; another one may be tried."""
+
+
+def _missing_browser_error(purpose: str) -> RuntimeError:
+    return RuntimeError(
+        f"{purpose} needs Chrome, Chromium, Edge, or Firefox on this computer; "
+        "install one or name it with --browser"
+    )
 
 
 def browser_kind(program: str) -> str:
@@ -72,10 +83,7 @@ def find_browser(preferred: str | None = None, *, purpose: str = "This") -> tupl
         program = find_executable(candidates)
         if program:
             return browser_kind(program), program
-    raise RuntimeError(
-        f"{purpose} needs Chrome, Chromium, Edge, or Firefox on this computer; "
-        "install one or name it with --browser"
-    )
+    raise _missing_browser_error(purpose)
 
 
 def browser_candidates(preferred: str | None = None, *, purpose: str = "This") -> list[tuple[str, str]]:
@@ -91,16 +99,19 @@ def browser_candidates(preferred: str | None = None, *, purpose: str = "This") -
     candidates: list[tuple[str, str]] = []
     seen: set[str] = set()
     for name in (*CHROMIUM_BROWSERS, *FIREFOX_BROWSERS):
-        program = find_executable((name,))
-        if not program:
+        try:
+            program = find_executable((name,))
+            if not program:
+                continue
+            identity = os.path.normcase(os.path.realpath(program))
+        except Exception:
             continue
-        identity = os.path.normcase(os.path.realpath(program))
         if identity in seen:
             continue
         seen.add(identity)
         candidates.append((browser_kind(program), program))
     if not candidates:
-        find_browser(purpose=purpose)  # raises the usual "needs a browser" error
+        raise _missing_browser_error(purpose)
     return candidates
 
 

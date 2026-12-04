@@ -10,10 +10,11 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 from collections.abc import Iterator
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from urllib.parse import quote, unquote, urlsplit
 
 import yaml
@@ -86,18 +87,49 @@ CDN_FILES = {
 PLAYER_MODULE = "player"
 PLAYER_BUNDLE = "quarkfoil/player.js"
 
+
+def platform_executables(
+    names: tuple[str, ...],
+    *,
+    macos: tuple[str, ...] = (),
+    windows: tuple[str, ...] = (),
+    platform: str | None = None,
+) -> tuple[str, ...]:
+    """Return command names plus only the paths belonging to this OS."""
+    current = sys.platform if platform is None else platform
+    if current == "win32":
+        return (*names, *windows)
+    if current == "darwin":
+        return (*names, *macos)
+    return names
+
+
+def executable_candidate_matches_platform(candidate: str, platform: str | None = None) -> bool:
+    """Reject foreign path syntax before PATH or filesystem probing."""
+    current = sys.platform if platform is None else platform
+    if current == "win32":
+        return not PurePosixPath(candidate).is_absolute()
+    windows_path = PureWindowsPath(candidate)
+    return not windows_path.drive and "\\" not in candidate
+
+
 # Programs tried, in order, when a headless browser has to render the
-# presentation itself. Chromium keeps its Windows and macOS builds off PATH,
-# so their usual locations are named too.
-CHROMIUM_BROWSERS = (
-    "chromium", "chromium-browser", "google-chrome", "google-chrome-stable", "microsoft-edge", "msedge",
-    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-    "/Applications/Chromium.app/Contents/MacOS/Chromium",
-    "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
-    r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-    r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
-    r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
-    r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+# presentation itself. Browser paths are selected for the current OS only.
+CHROMIUM_BROWSERS = platform_executables(
+    (
+        "chromium", "chromium-browser", "google-chrome", "google-chrome-stable", "microsoft-edge", "msedge",
+    ),
+    macos=(
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        "/Applications/Chromium.app/Contents/MacOS/Chromium",
+        "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+    ),
+    windows=(
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+    ),
 )
 
 MODULE_IMPORT_PATTERN = re.compile(
@@ -562,14 +594,16 @@ def _index_html(
 
 
 def find_executable(candidates: tuple[str, ...]) -> str | None:
-    """Return the first candidate that is on PATH or is itself a program."""
+    """Return the first usable native candidate, ignoring individual probe errors."""
     for candidate in candidates:
-        found = shutil.which(candidate)
+        if not executable_candidate_matches_platform(candidate):
+            continue
+        try:
+            found = shutil.which(candidate)
+        except Exception:
+            continue
         if found:
             return found
-        path = Path(candidate)
-        if path.is_file():
-            return str(path)
     return None
 
 
