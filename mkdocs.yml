@@ -51,6 +51,7 @@ nav:
       - Pack a project folder: PACK.md
       - Publish a collection: PUBLISH.md
       - Download a published talk: DOWNLOAD.md
+      - Import from PowerPoint: IMPORT.md
       - Presentation format: FORMAT.md
   - Reference:
       - Security: SECURITY.md

@@ -1,0 +1,430 @@
+from __future__ import annotations
+
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from xml.etree import ElementTree as ET
+import zipfile
+
+from scientific_slides import main
+from scientific_slides.importers import PresentationImportError, import_presentation
+from scientific_slides.importers import omml
+from scientific_slides.importers.ooxml import Color, Theme, resolve_color
+from scientific_slides.parser import parse_deck
+
+NS = (
+    'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
+    'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" '
+    'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"'
+)
+MATH_NS = 'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"'
+REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+PNG = (
+    b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89"
+    b"\x00\x00\x00\rIDATx\x9cc\xf8\xcf\xc0\xf0\x1f\x00\x05\x00\x01\xff\x89\x99=\x1d\x00\x00\x00\x00IEND\xaeB`\x82"
+)
+
+THEME = f"""<a:theme {NS} name="Test"><a:themeElements><a:clrScheme name="Test">
+<a:dk1><a:srgbClr val="000000"/></a:dk1><a:lt1><a:srgbClr val="FFFFFF"/></a:lt1>
+<a:dk2><a:srgbClr val="1F3864"/></a:dk2><a:lt2><a:srgbClr val="E7E6E6"/></a:lt2>
+<a:accent1><a:srgbClr val="4472C4"/></a:accent1><a:accent2><a:srgbClr val="ED7D31"/></a:accent2>
+<a:accent3><a:srgbClr val="A5A5A5"/></a:accent3><a:accent4><a:srgbClr val="FFC000"/></a:accent4>
+<a:accent5><a:srgbClr val="5B9BD5"/></a:accent5><a:accent6><a:srgbClr val="70AD47"/></a:accent6>
+<a:hlink><a:srgbClr val="0563C1"/></a:hlink><a:folHlink><a:srgbClr val="954F72"/></a:folHlink>
+</a:clrScheme><a:fontScheme name="Test"><a:majorFont><a:latin typeface="Arial"/></a:majorFont>
+<a:minorFont><a:latin typeface="Arial"/></a:minorFont></a:fontScheme><a:fmtScheme name="Test">
+<a:fillStyleLst/><a:lnStyleLst><a:ln w="6350"/><a:ln w="12700"/><a:ln w="19050"/></a:lnStyleLst>
+<a:effectStyleLst/><a:bgFillStyleLst/></a:fmtScheme></a:themeElements></a:theme>"""
+
+MASTER = f"""<p:sldMaster {NS}><p:cSld><p:bg><p:bgRef idx="1001"><a:schemeClr val="bg1"/></p:bgRef></p:bg>
+<p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>
+<p:sp><p:nvSpPr><p:cNvPr id="2" name="Title"/><p:cNvSpPr/><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr>
+<p:spPr><a:xfrm><a:off x="838200" y="365125"/><a:ext cx="10515600" cy="1325563"/></a:xfrm></p:spPr></p:sp>
+<p:sp><p:nvSpPr><p:cNvPr id="3" name="Body"/><p:cNvSpPr/><p:nvPr><p:ph type="body" idx="1"/></p:nvPr></p:nvSpPr>
+<p:spPr><a:xfrm><a:off x="838200" y="1825625"/><a:ext cx="10515600" cy="4351338"/></a:xfrm></p:spPr></p:sp>
+<p:sp><p:nvSpPr><p:cNvPr id="4" name="Logo bar"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+<p:spPr><a:xfrm><a:off x="0" y="6658000"/><a:ext cx="12192000" cy="200000"/></a:xfrm><a:prstGeom prst="rect"/>
+<a:solidFill><a:schemeClr val="accent1"/></a:solidFill><a:ln><a:noFill/></a:ln></p:spPr></p:sp>
+</p:spTree></p:cSld>
+<p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3"
+ accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/>
+<p:sldLayoutIdLst/><p:txStyles>
+<p:titleStyle><a:lvl1pPr><a:buNone/><a:defRPr sz="4400"/></a:lvl1pPr></p:titleStyle>
+<p:bodyStyle><a:lvl1pPr><a:buChar char="&#8226;"/><a:defRPr sz="2400"/></a:lvl1pPr>
+<a:lvl2pPr><a:buChar char="&#8226;"/><a:defRPr sz="2000"/></a:lvl2pPr></p:bodyStyle>
+<p:otherStyle><a:lvl1pPr><a:defRPr sz="1800"/></a:lvl1pPr></p:otherStyle></p:txStyles></p:sldMaster>"""
+
+LAYOUT = f"""<p:sldLayout {NS} type="obj"><p:cSld name="Title and content"><p:spTree>
+<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>
+<p:sp><p:nvSpPr><p:cNvPr id="2" name="Title"/><p:cNvSpPr/><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:spPr/></p:sp>
+<p:sp><p:nvSpPr><p:cNvPr id="3" name="Content"/><p:cNvSpPr/><p:nvPr><p:ph idx="1"/></p:nvPr></p:nvSpPr><p:spPr/></p:sp>
+</p:spTree></p:cSld></p:sldLayout>"""
+
+TITLE_LAYOUT = f"""<p:sldLayout {NS} type="title"><p:cSld name="Title slide"><p:spTree>
+<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>
+</p:spTree></p:cSld></p:sldLayout>"""
+
+
+def shape(sid: int, name: str, body: str, *, x=0, y=0, w=1000000, h=500000, ph: str = "", extra: str = "",
+          geometry: str = "", text_box: bool = True) -> str:
+    xfrm = "" if ph and not (x or y) else f'<a:xfrm><a:off x="{x}" y="{y}"/><a:ext cx="{w}" cy="{h}"/></a:xfrm>'
+    return (
+        f'<p:sp><p:nvSpPr><p:cNvPr id="{sid}" name="{name}"/><p:cNvSpPr{" txBox=\"1\"" if text_box and not ph else ""}/>'
+        f"<p:nvPr>{ph}</p:nvPr></p:nvSpPr><p:spPr>{xfrm}{geometry}{extra}</p:spPr>"
+        f'<p:txBody><a:bodyPr/><a:lstStyle/>{body}</p:txBody></p:sp>'
+    )
+
+
+def paragraph(text: str, *, level: int = 0, bold: bool = False, size: int | None = None) -> str:
+    attributes = (' b="1"' if bold else "") + (f' sz="{size}"' if size else "")
+    level_attribute = f'<a:pPr lvl="{level}"/>' if level else ""
+    return f'<a:p>{level_attribute}<a:r><a:rPr lang="en-US"{attributes}/><a:t>{text}</a:t></a:r></a:p>'
+
+
+def math_paragraph(omml_xml: str, display: bool = True) -> str:
+    inner = f'<m:oMathPara {MATH_NS}><m:oMath>{omml_xml}</m:oMath></m:oMathPara>' if display else (
+        f'<m:oMath {MATH_NS}>{omml_xml}</m:oMath>'
+    )
+    return (
+        '<a:p><mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" '
+        'xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main"><mc:Choice Requires="a14">'
+        f'<a14:m>{inner}</a14:m></mc:Choice><mc:Fallback><a:r><a:t>[equation picture]</a:t></a:r></mc:Fallback>'
+        "</mc:AlternateContent></a:p>"
+    )
+
+
+def slide(tree: str, *, hidden: bool = False, timing: str = "") -> str:
+    show = ' show="0"' if hidden else ""
+    return (
+        f"<p:sld {NS}{show}><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id=\"1\" name=\"\"/><p:cNvGrpSpPr/><p:nvPr/>"
+        f"</p:nvGrpSpPr><p:grpSpPr/>{tree}</p:spTree></p:cSld>{timing}</p:sld>"
+    )
+
+
+def relationships(entries: list[tuple[str, str, str]]) -> str:
+    body = "".join(
+        f'<Relationship Id="{rid}" Type="{REL}/{kind}" Target="{target}"'
+        + (' TargetMode="External"' if target.startswith("http") else "") + "/>"
+        for rid, kind, target in entries
+    )
+    return f'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{body}</Relationships>'
+
+
+def build_pptx(path: Path, slides: list[dict], *, size=(12192000, 6858000), sections: str = "", core_title: str = "") -> None:
+    """Write a minimal but complete .pptx: theme, master, layouts, slides, notes, and media."""
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("[Content_Types].xml", '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>')
+        ids = "".join(f'<p:sldId id="{256 + index}" r:id="rId{index + 10}"/>' for index in range(len(slides)))
+        extension = (
+            '<p:extLst><p:ext uri="{521415D9-36F7-43E2-AB2F-B90AF26B5E84}">'
+            f'<p14:sectionLst xmlns:p14="http://schemas.microsoft.com/office/powerpoint/2010/main">{sections}</p14:sectionLst>'
+            "</p:ext></p:extLst>"
+        ) if sections else ""
+        archive.writestr(
+            "ppt/presentation.xml",
+            f'<p:presentation {NS}><p:sldMasterIdLst/><p:sldIdLst>{ids}</p:sldIdLst>'
+            f'<p:sldSz cx="{size[0]}" cy="{size[1]}"/><p:defaultTextStyle><a:lvl1pPr><a:defRPr sz="1800"/></a:lvl1pPr>'
+            f"</p:defaultTextStyle>{extension}</p:presentation>",
+        )
+        archive.writestr(
+            "ppt/_rels/presentation.xml.rels",
+            relationships([(f"rId{index + 10}", "slide", f"slides/slide{index + 1}.xml") for index in range(len(slides))]),
+        )
+        archive.writestr("ppt/theme/theme1.xml", THEME)
+        archive.writestr("ppt/slideMasters/slideMaster1.xml", MASTER)
+        archive.writestr("ppt/slideMasters/_rels/slideMaster1.xml.rels", relationships([("rId1", "theme", "../theme/theme1.xml")]))
+        for index, layout in enumerate((LAYOUT, TITLE_LAYOUT), start=1):
+            archive.writestr(f"ppt/slideLayouts/slideLayout{index}.xml", layout)
+            archive.writestr(
+                f"ppt/slideLayouts/_rels/slideLayout{index}.xml.rels",
+                relationships([("rId1", "slideMaster", "../slideMasters/slideMaster1.xml")]),
+            )
+        archive.writestr("ppt/media/image1.png", PNG)
+        for index, item in enumerate(slides, start=1):
+            archive.writestr(f"ppt/slides/slide{index}.xml", item["xml"])
+            rels = [("rId1", "slideLayout", f"../slideLayouts/slideLayout{item.get('layout', 1)}.xml"),
+                    ("rId2", "image", "../media/image1.png")]
+            rels += item.get("rels", [])
+            if item.get("notes"):
+                rels.append(("rId9", "notesSlide", f"../notesSlides/notesSlide{index}.xml"))
+                archive.writestr(
+                    f"ppt/notesSlides/notesSlide{index}.xml",
+                    f"<p:notes {NS}><p:cSld><p:spTree>"
+                    + shape(2, "Notes", paragraph(item["notes"]), ph='<p:ph type="body" idx="1"/>')
+                    + "</p:spTree></p:cSld></p:notes>",
+                )
+            archive.writestr(f"ppt/slides/_rels/slide{index}.xml.rels", relationships(rels))
+        if core_title:
+            archive.writestr(
+                "docProps/core.xml",
+                '<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" '
+                f'xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>{core_title}</dc:title>'
+                "<dc:creator>Test Author</dc:creator></cp:coreProperties>",
+            )
+
+
+def omml_latex(xml: str) -> str:
+    element = ET.fromstring(f"<m:oMath {MATH_NS}>{xml}</m:oMath>")
+    return omml.convert(element).latex
+
+
+def run(text: str) -> str:
+    return f"<m:r><m:t>{text}</m:t></m:r>"
+
+
+class OmmlTests(unittest.TestCase):
+    def test_math_alphanumerics_become_letters_and_commands(self) -> None:
+        self.assertEqual(omml_latex(run("𝐸=ℏ𝜔") + run("𝑛")), r"E=\hbar\omega n")
+        self.assertEqual(omml_latex(run("𝐀𝛀")), r"\mathbf{A}\mathbf{\Omega}")
+        self.assertEqual(omml_latex(run("ℋ∆")), r"\mathcal{H}\Delta")
+
+    def test_structures(self) -> None:
+        fraction = f"<m:f><m:num>{run('1')}</m:num><m:den>{run('2𝐶')}</m:den></m:f>"
+        self.assertEqual(omml_latex(fraction), r"\frac{1}{2C}")
+        script = f"<m:sSubSup><m:e>{run('𝐸')}</m:e><m:sub>{run('𝐽')}</m:sub><m:sup>{run('2')}</m:sup></m:sSubSup>"
+        self.assertEqual(omml_latex(script), "E_{J}^{2}")
+        ket = f'<m:d><m:dPr><m:begChr m:val="|"/><m:endChr m:val="⟩"/></m:dPr><m:e>{run("𝜓")}</m:e></m:d>'
+        self.assertEqual(omml_latex(ket), r"\left| \psi \right\rangle")
+        nary = (f'<m:nary><m:naryPr><m:chr m:val="∑"/></m:naryPr><m:sub>{run("𝑛")}</m:sub><m:sup/>'
+                f"<m:e>{run('𝑥')}</m:e></m:nary>")
+        self.assertEqual(omml_latex(nary), r"\sum_{n} x")
+        root = f'<m:rad><m:radPr><m:degHide m:val="1"/></m:radPr><m:deg/><m:e>{run("2")}</m:e></m:rad>'
+        self.assertEqual(omml_latex(root), r"\sqrt{2}")
+        accent = f'<m:acc><m:accPr><m:chr m:val="̂"/></m:accPr><m:e>{run("𝑞")}</m:e></m:acc>'
+        self.assertEqual(omml_latex(accent), r"\hat{q}")
+
+    def test_upright_function_names(self) -> None:
+        function = (f'<m:func><m:fName><m:r><m:rPr><m:sty m:val="p"/></m:rPr><m:t>cos</m:t></m:r></m:fName>'
+                    f"<m:e>{run('𝜑')}</m:e></m:func>")
+        self.assertEqual(omml_latex(function), r"\cos{\varphi}")
+        upright = '<m:r><m:rPr><m:sty m:val="p"/></m:rPr><m:t>eff</m:t></m:r>'
+        self.assertEqual(omml_latex(upright), r"\mathrm{eff}")
+
+    def test_equation_array_alignment_and_escapes(self) -> None:
+        array = f"<m:eqArr><m:e>{run('𝑎&amp;=𝑏')}</m:e><m:e>{run('&amp;=𝑐')}</m:e></m:eqArr>"
+        self.assertEqual(omml_latex(array), r"\begin{aligned}a&=b \\ &=c\end{aligned}")
+        self.assertEqual(omml_latex(run("{𝑥}&amp;%")), r"\{x\}\&\%")
+
+    def test_unknown_letters_are_set_as_text(self) -> None:
+        self.assertEqual(omml_latex(run("ó")), r"\text{ó}")
+
+
+class ColorTests(unittest.TestCase):
+    def test_scheme_color_with_luminance_transforms(self) -> None:
+        theme = Theme(ET.fromstring(THEME))
+        element = ET.fromstring(
+            '<a:schemeClr xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" val="bg1">'
+            '<a:lumMod val="50000"/></a:schemeClr>'
+        )
+        color = resolve_color(element, theme, {"bg1": "lt1"})
+        self.assertIsInstance(color, Color)
+        self.assertEqual(color.hex(), "#808080")
+
+
+class ImportTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temporary = tempfile.TemporaryDirectory()
+        self.root = Path(self.temporary.name).resolve()
+        self.source = self.root / "talk.pptx"
+
+    def tearDown(self) -> None:
+        self.temporary.cleanup()
+
+    def standard_deck(self) -> None:
+        title = shape(2, "Title 1", paragraph("Opening"), ph='<p:ph type="ctrTitle"/>')
+        subtitle = shape(3, "Subtitle 2", paragraph("A subtitle"), ph='<p:ph type="subTitle" idx="1"/>',
+                         x=1000000, y=4000000)
+        body = shape(3, "Content 2", paragraph("First point", bold=True) + paragraph("Detail", level=1)
+                     + math_paragraph(run("𝐸=𝑚") + f"<m:sSup><m:e>{run('𝑐')}</m:e><m:sup>{run('2')}</m:sup></m:sSup>"),
+                     ph='<p:ph idx="1"/>')
+        heading = shape(2, "Title 1", paragraph("Two columns"), ph='<p:ph type="title"/>')
+        left = shape(4, "Left text", paragraph("Left words"), x=838200, y=1825625, w=5000000, h=4000000)
+        picture = (
+            '<p:pic><p:nvPicPr><p:cNvPr id="5" name="Picture 4" descr="A dot"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr>'
+            '<p:blipFill><a:blip r:embed="rId2"/><a:stretch/></p:blipFill><p:spPr><a:xfrm><a:off x="6500000" y="1825625"/>'
+            '<a:ext cx="4800000" cy="4000000"/></a:xfrm><a:prstGeom prst="rect"/></p:spPr></p:pic>'
+        )
+        canvas_title = shape(2, "Title 1", paragraph("Canvas"), ph='<p:ph type="title"/>')
+        box = shape(6, "Box", paragraph("Inside"), x=1000000, y=2000000, w=3000000, h=1500000, text_box=False,
+                    geometry='<a:prstGeom prst="roundRect"/>',
+                    extra='<a:solidFill><a:srgbClr val="FF0000"/></a:solidFill><a:ln w="25400"><a:solidFill>'
+                          '<a:srgbClr val="00FF00"/></a:solidFill><a:prstDash val="dash"/></a:ln>')
+        connector = (
+            '<p:cxnSp><p:nvCxnSpPr><p:cNvPr id="7" name="Arrow"/><p:cNvCxnSpPr/><p:nvPr/></p:nvCxnSpPr><p:spPr>'
+            '<a:xfrm flipH="1"><a:off x="5000000" y="2000000"/><a:ext cx="2000000" cy="1000000"/></a:xfrm>'
+            '<a:prstGeom prst="straightConnector1"/><a:ln w="19050"><a:solidFill><a:srgbClr val="0000FF"/></a:solidFill>'
+            '<a:tailEnd type="triangle"/></a:ln></p:spPr></p:cxnSp>'
+        )
+        equation_box = shape(8, "Equation", math_paragraph(f"<m:f><m:num>{run('𝑎')}</m:num><m:den>{run('𝑏')}</m:den></m:f>"),
+                             x=8000000, y=4000000, w=2000000, h=800000)
+        arrow_preset = shape(9, "Block arrow", "<a:p/>", x=1000000, y=5000000, w=2000000, h=600000, text_box=False,
+                             geometry='<a:prstGeom prst="rightArrow"/>',
+                             extra='<a:solidFill><a:srgbClr val="FFC000"/></a:solidFill>')
+        timing = (
+            '<p:timing><p:tnLst><p:par><p:cTn id="1" nodeType="tmRoot"><p:childTnLst><p:seq><p:cTn id="2" nodeType="mainSeq">'
+            '<p:childTnLst><p:par><p:cTn id="3"><p:childTnLst><p:par><p:cTn id="4"><p:childTnLst>'
+            '<p:par><p:cTn id="5" presetClass="entr" nodeType="clickEffect"><p:childTnLst><p:set><p:cBhvr>'
+            '<p:tgtEl><p:spTgt spid="8"/></p:tgtEl></p:cBhvr></p:set></p:childTnLst></p:cTn></p:par>'
+            "</p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:seq>"
+            "</p:childTnLst></p:cTn></p:par></p:tnLst></p:timing>"
+        )
+        hidden = shape(2, "Title 1", paragraph("Backup"), ph='<p:ph type="title"/>')
+        sections = (
+            '<p14:section name="Introduction" id="{A}"><p14:sldIdLst><p14:sldId id="256"/></p14:sldIdLst></p14:section>'
+            '<p14:section name="Main part" id="{B}"><p14:sldIdLst><p14:sldId id="257"/><p14:sldId id="258"/>'
+            "</p14:sldIdLst></p14:section>"
+        )
+        build_pptx(self.source, [
+            {"xml": slide(title + subtitle), "layout": 2},
+            {"xml": slide(heading + body), "notes": "Say $5 &amp; more"},
+            {"xml": slide(heading + left + picture)},
+            {"xml": slide(canvas_title + box + connector + equation_box + arrow_preset, timing=timing)},
+            {"xml": slide(hidden, hidden=True), "notes": "hidden"},
+        ], sections=sections, core_title="Imported talk")
+
+    def imported(self, **options):
+        result = import_presentation(self.source, self.root / "project", **options)
+        text = result.deck.read_text(encoding="utf-8")
+        report = json.loads(result.report.read_text(encoding="utf-8"))
+        return result, text, report
+
+    def test_import_writes_a_valid_deck_with_figures_and_report(self) -> None:
+        self.standard_deck()
+        result, text, report = self.imported()
+        self.assertEqual(result.deck.name, "talk.md")
+        self.assertEqual(parse_deck(text).diagnostics, [])
+        self.assertEqual(report["diagnostics"], [])
+        self.assertTrue((result.project / "figures" / "image1.png").is_file())
+        self.assertEqual((result.project / "figures" / "image1.png").read_bytes(), PNG)
+        self.assertIn("title: Imported talk", text)
+        self.assertIn("author: Test Author", text)
+        self.assertIn("figures: figures", text)
+        self.assertEqual(report["format"], "quarkfoil-import-report")
+        self.assertEqual(len(report["slides"]), 5)
+        self.assertTrue(text.endswith("\n") and "\r" not in text)
+
+    def test_layouts_text_and_equations(self) -> None:
+        self.standard_deck()
+        _, text, report = self.imported()
+        self.assertIn("# Opening {.layout-front}", text)
+        self.assertIn("## A subtitle", text)
+        self.assertIn("## Two columns {.layout-1}", text)
+        self.assertIn('::: core {font-size="1em"}', text)
+        self.assertIn("- **First point**\n  - Detail", text)
+        self.assertIn("\\[\nE=mc^{2}\n\\]", text)
+        self.assertIn(".layout-1-1", text)
+        self.assertIn('![A dot](figures/image1.png){fit=contain}', text)
+        layouts = [entry["layout"] for entry in report["slides"]]
+        self.assertEqual(layouts[:4], ["front", "1", "1-1", "0"])
+
+    def test_shapes_arrows_equations_and_fragments(self) -> None:
+        self.standard_deck()
+        _, text, report = self.imported()
+        canvas = text.split("## Canvas", 1)[1].split("\n---\n", 1)[0]
+        self.assertIn('shape="rounded-rectangle"', canvas)
+        self.assertIn('fill="#ff0000" stroke="#00ff00" stroke-width="2.67" stroke-style="dash"', canvas)
+        # flipH swaps the horizontal ends: the arrow runs right to left.
+        self.assertIn('type="arrow" x1="57.41" y1="29.16" x2="41.01" y2="43.74" heads="end" stroke="#0000ff"', canvas)
+        self.assertRegex(canvas, r'#equation-8 type="equation"[^\n]*fragment="0"')
+        self.assertIn("\\[\n\\frac{a}{b}\n\\]", canvas)
+        self.assertIn("figures/drawing-s04-9.svg", canvas)
+        svg = (self.root / "project" / "figures" / "drawing-s04-9.svg").read_text(encoding="utf-8")
+        self.assertIn('fill="#ffc000"', svg)
+        # The master's decorative bar appears on every slide, locked, as a template object.
+        self.assertIn('#template-shape-4 type="shape"', canvas)
+        self.assertIn('locked="true"', canvas)
+        objects = {entry["id"]: entry for entry in report["slides"][3]["objects"]}
+        self.assertEqual(objects["arrow-7"]["fidelity"], "exact")
+        self.assertEqual(objects["drawing-9"]["fidelity"], "approximate")
+
+    def test_notes_sections_and_hidden_slides(self) -> None:
+        self.standard_deck()
+        _, text, _ = self.imported()
+        self.assertIn("# Introduction {#introduction .section}", text)
+        self.assertIn("# Main part {#main-part .section}", text)
+        self.assertIn("::: notes\nSay \\$5 & more\n:::", text)
+        trash = text.split("# Trash {#quarkfoil-trash .section .trash}", 1)[1]
+        self.assertIn("## Backup {.layout-1 .trashed}", trash)
+        _, without, _ = self.imported(force=True, include_notes=False)
+        self.assertNotIn("::: notes", without)
+
+    def test_reimport_conflicts_and_force(self) -> None:
+        self.standard_deck()
+        result, _, _ = self.imported()
+        unrelated = result.project / "keep.txt"
+        unrelated.write_text("mine", encoding="utf-8")
+        import_presentation(self.source, result.project)  # Identical output: no conflict.
+        result.deck.write_text("edited\n", encoding="utf-8")
+        with self.assertRaisesRegex(FileExistsError, "talk.md"):
+            import_presentation(self.source, result.project)
+        self.assertEqual(result.deck.read_text(encoding="utf-8"), "edited\n")
+        import_presentation(self.source, result.project, force=True)
+        self.assertNotEqual(result.deck.read_text(encoding="utf-8"), "edited\n")
+        self.assertEqual(unrelated.read_text(encoding="utf-8"), "mine")
+        self.assertEqual([path.name for path in self.root.iterdir() if path.name.startswith(".")], [])
+
+    def test_rejects_other_inputs(self) -> None:
+        legacy = self.root / "old.ppt"
+        legacy.write_bytes(b"\xd0\xcf\x11\xe0")
+        with self.assertRaisesRegex(PresentationImportError, "legacy binary"):
+            import_presentation(legacy, self.root / "out")
+        broken = self.root / "broken.pptx"
+        broken.write_bytes(b"not a zip")
+        with self.assertRaisesRegex(PresentationImportError, "Not a PowerPoint"):
+            import_presentation(broken, self.root / "out")
+        self.standard_deck()
+        (self.root / "file").write_text("x", encoding="utf-8")
+        with self.assertRaises(FileExistsError):
+            import_presentation(self.source, self.root / "file")
+        with self.assertRaisesRegex(PresentationImportError, "plain file name"):
+            import_presentation(self.source, self.root / "out", name="../escape.md")
+        self.assertFalse((self.root / "out").exists())
+
+    def test_title_moves_to_an_overlay_when_a_panel_covers_it(self) -> None:
+        heading = shape(2, "Title 1", paragraph("Hidden by a panel"), ph='<p:ph type="title"/>')
+        panel = shape(5, "Panel", "<a:p/>", x=0, y=0, w=6096000, h=6858000, text_box=False,
+                      geometry='<a:prstGeom prst="rect"/>', extra='<a:solidFill><a:srgbClr val="DDEEFF"/></a:solidFill>')
+        body = shape(3, "Content 2", paragraph("Words"), ph='<p:ph idx="1"/>')
+        build_pptx(self.source, [{"xml": slide(panel + heading + body)}])
+        _, text, report = self.imported()
+        self.assertIn("## Hidden by a panel {.layout-free}", text)
+        self.assertLess(text.index("#shape-5"), text.index("#title-text"))
+        self.assertIn("cover the title", report["slides"][0]["layout_reason"])
+
+    def test_cropped_and_mirrored_picture_uses_an_exact_svg_frame(self) -> None:
+        picture = (
+            '<p:pic><p:nvPicPr><p:cNvPr id="5" name="Picture"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr>'
+            '<p:blipFill><a:blip r:embed="rId2"/><a:srcRect l="10000" t="20000" r="30000" b="0"/><a:stretch/></p:blipFill>'
+            '<p:spPr><a:xfrm flipH="1"><a:off x="0" y="0"/><a:ext cx="1000000" cy="1000000"/></a:xfrm>'
+            '<a:prstGeom prst="ellipse"/></p:spPr></p:pic>'
+        )
+        build_pptx(self.source, [{"xml": slide(picture)}])
+        result, text, report = self.imported()
+        self.assertIn("figures/image1-framed.svg){fit=stretch}", text)
+        svg = (result.project / "figures" / "image1-framed.svg").read_text(encoding="utf-8")
+        self.assertIn('viewBox="0.1 0.2 0.6 0.8"', svg)
+        self.assertIn("scale(-1 1)", svg)
+        self.assertIn("<clipPath", svg)
+        self.assertIn("data:image/png;base64,", svg)
+        notes = next(entry for entry in report["slides"][0]["objects"] if entry["id"] == "image-5")["notes"][0]
+        self.assertIn("crop and mirroring and ellipse clip", notes)
+
+    def test_cli_reports_and_fails_cleanly(self) -> None:
+        self.standard_deck()
+        output, errors = StringIO(), StringIO()
+        with redirect_stdout(output), redirect_stderr(errors):
+            status = main(["import", str(self.source), "--output", str(self.root / "cli")])
+        self.assertEqual(status, 0, errors.getvalue())
+        self.assertIn("Import report:", output.getvalue())
+        self.assertIn("quarkfoil deck guide import", output.getvalue())
+        with redirect_stdout(StringIO()), redirect_stderr(errors):
+            status = main(["import", str(self.root / "missing.pptx"), "--output", str(self.root / "cli")])
+        self.assertEqual(status, 1)
+        self.assertIn("quarkfoil import:", errors.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()

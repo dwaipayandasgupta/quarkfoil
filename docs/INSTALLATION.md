@@ -150,7 +150,8 @@ See the [publishing guide](PUBLISH.md).
 ## Which command produces what
 
 Quarkfoil moves presentations between editable and published forms in five
-ways, and they do not overlap:
+ways, and they do not overlap. A sixth, `import`, brings a presentation in
+from PowerPoint:
 
 | Command | Produces | Use it to |
 |---|---|---|
@@ -159,6 +160,7 @@ ways, and they do not overlap:
 | `quarkfoil publish` | one talk inside a shared collection | build up a site of talks that share a runtime and their figures |
 | `quarkfoil download` | an editable project reconstructed from a public talk | recover or fork a published presentation |
 | `quarkfoil print` | one PDF file, one page per slide | hand out or archive the slides where a browser is not wanted |
+| `quarkfoil import` | an editable project converted from a `.pptx` file, with a report | move a PowerPoint talk to Quarkfoil |
 
 `export` and `publish` both produce a website; the difference is whether the
 deck stands alone or joins others. `pack` produces no website at all: its

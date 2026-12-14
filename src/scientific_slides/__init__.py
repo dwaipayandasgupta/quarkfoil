@@ -258,12 +258,51 @@ def _publish(arguments: list[str]) -> int:
     return 0
 
 
+def _import(arguments: list[str]) -> int:
+    from .importers import PresentationImportError, import_presentation
+
+    parser = argparse.ArgumentParser(
+        prog="quarkfoil import",
+        description=(
+            "Convert a PowerPoint .pptx presentation into an editable Quarkfoil project, with a report "
+            "of everything that was approximated or left out"
+        ),
+    )
+    parser.add_argument("source", type=Path, help="Presentation to import (.pptx)")
+    parser.add_argument("--output", "-o", type=Path, required=True, help="Directory to create or update")
+    parser.add_argument("--name", help="Markdown file name for the deck (default: the source name with .md)")
+    parser.add_argument("--no-notes", action="store_true", help="Leave the speaker notes out")
+    parser.add_argument(
+        "--force", action="store_true",
+        help="Replace destination files that differ from the imported ones",
+    )
+    args = parser.parse_args(arguments)
+    try:
+        result = import_presentation(
+            args.source, args.output, name=args.name, force=args.force, include_notes=not args.no_notes,
+        )
+    except (PresentationImportError, OSError, ValueError) as error:
+        print(f"quarkfoil import: {error}", file=sys.stderr)
+        return 1
+    counts = ", ".join(f"{count} {fidelity}" for fidelity, count in sorted(result.summary.items()))
+    print(f"Imported {args.source.name} into {result.deck}")
+    print(f"Objects: {counts or 'none'}")
+    print(f"Import report: {result.report}")
+    for warning in result.warnings:
+        print(f"warning: {warning}", file=sys.stderr)
+    for diagnostic in result.diagnostics:
+        print(f"deck {diagnostic}", file=sys.stderr)
+    print("Refine it with the agent workflow: quarkfoil deck guide import")
+    return 0
+
+
 COMMANDS = {
     "export": (_export, "Export a presentation as a static website"),
     "pack": (_pack, "Copy a presentation and its assets into an editable project folder"),
     "print": (_print, "Render a presentation to PDF with a headless browser"),
     "publish": (_publish, "Publish presentations into a shared collection of talks"),
     "download": (_download, "Recover a published talk as a project, ZIP archive, or PDF"),
+    "import": (_import, "Convert a PowerPoint presentation into an editable project"),
     "deck": (None, "Create, inspect, edit, or render a deck for an LLM agent"),
 }
 

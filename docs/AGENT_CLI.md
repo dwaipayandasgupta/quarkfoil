@@ -45,6 +45,8 @@ quarkfoil deck guide examples
 `quarkfoil deck guide --all` prints the complete installed reference. Because
 the guidance comes from the installed Quarkfoil version, an assistant does not
 need an application-specific skill or an internet copy of the documentation.
+To start from a `.pptx` file, convert it with `quarkfoil import` and follow
+`quarkfoil deck guide import`; see [Import from PowerPoint](IMPORT.md).
 For reconstruction from PowerPoint, PDF, or screenshots, the `reproduction`
 topic explains resolved type sizes, image-only regions, free-canvas choices,
 overlay line breaks, geometry, overflow budgets, and visual verification. See

@@ -13,9 +13,11 @@ edit documents.
 Before editing: `quarkfoil deck guide workflow`.
 Load details only when relevant: `quarkfoil deck guide TOPIC`.
 Topics: operations, metadata, format, layouts, overlays, assets, citations,
-publishing, authoring, reproduction, examples. `--all` prints everything.
+publishing, authoring, reproduction, import, examples. `--all` prints everything.
 
 Create: `quarkfoil deck create DECK`.
+From PowerPoint: `quarkfoil import TALK.pptx --output DIR`, then
+`quarkfoil deck guide import`.
 
 Edit:
   quarkfoil deck inspect DECK --slides 4 --format edit --output EDIT_DIR
@@ -540,6 +542,8 @@ Report clearly when visual validation was not performed.
 
 REPRODUCTION = """REPRODUCTION: FIRST-PASS RULES
 
+For a .pptx source, run `quarkfoil import` first and refine its output
+(`quarkfoil deck guide import`) instead of rebuilding slides by hand.
 Use these rules when reconstructing PowerPoint, PDF, or image references:
 
 1. Choose layout from content shape: text + figure -> 1+1; text + two figures
@@ -723,6 +727,54 @@ justify rasterizing geometry that a native Quarkfoil overlay can represent.
 """
 
 
+IMPORT = """IMPORT: REFINING A CONVERTED POWERPOINT DECK
+
+`quarkfoil import TALK.pptx --output DIR` writes DIR/TALK.md, its figures,
+and DIR/TALK.import.json. The report is a generated file: read it with any
+tool. The deck stays opaque: inspect and apply as usual.
+
+The import is deterministic and positional. It keeps PowerPoint geometry
+rather than guessing intent, so refinement means restructuring, not
+recovering content. Work from the report:
+
+1. `diagnostics` must be empty; `warnings` list unplayable media (EMF, WMF,
+   TIFF, AVI, audio) that need converting and slide-wide losses such as exit
+   animations or motion paths.
+2. Each slide lists `layout`, `layout_reason`, and every object with an `id`
+   (the overlay or cell ID in the deck), its PowerPoint `source` name, and a
+   `fidelity`:
+     exact        reproduced from the file; still check fit on the render
+     approximate  a nearby Quarkfoil feature; `notes` says what differs
+     review       present but probably wrong (unsupported format, mixed text)
+     dropped      absent from the deck; `notes` says what and where it was
+   Start with `dropped` and `review`, then `approximate`.
+3. Render every slide (`quarkfoil deck render`) and compare it with the
+   original. A PDF exported from PowerPoint is the best reference.
+
+Known systematic differences:
+
+- KaTeX math is about 20% larger than Cambria Math at the same size, so
+  equation-heavy regions overflow first. Split the region or the slide, or
+  reduce that region's `font-size`.
+- The deck uses Quarkfoil fonts. Text that PowerPoint never wrapped has 15%
+  extra width; wrapped text may still take more lines.
+- Slide titles use the Quarkfoil theme's title style, not PowerPoint's color
+  and size. A slide whose PowerPoint title sat elsewhere, or under a filled
+  shape, uses layout Free with the title as an overlay `#title-text`.
+- Objects from the slide master and layout are overlays named `template-…`
+  and locked. Repeated logos and bars are candidates for a shared design or
+  for removal.
+- Custom shapes, connectors, and polygonal presets are SVG drawings under
+  figures/drawing-*.svg. Replace them with native shapes or arrows when the
+  geometry allows. Pictures cropped on both axes, mirrored, or clipped to an
+  ellipse are figures/*-framed.svg wrappers that embed the original picture,
+  which is kept beside them.
+- Positioned layouts (0 and Free) are faithful but not structural. Convert a
+  slide to 1, 1+1, 1+2, or 2+1 when its content is a title, text, and figures;
+  move overlay text into cells and delete the overlays.
+"""
+
+
 EXAMPLES = """Quarkfoil slide examples
 
 One-region explanation:
@@ -797,6 +849,7 @@ GUIDE_TOPICS = {
     "publishing": PUBLISHING,
     "authoring": AUTHORING,
     "reproduction": REPRODUCTION,
+    "import": IMPORT,
     "examples": EXAMPLES,
 }
 

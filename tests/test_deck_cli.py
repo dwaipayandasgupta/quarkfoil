@@ -263,7 +263,7 @@ class DeckCliTests(unittest.TestCase):
         with redirect_stdout(output), self.assertRaises(SystemExit) as stopped:
             main(["--help"])
         self.assertEqual(stopped.exception.code, 0)
-        self.assertEqual(set(COMMANDS), {"export", "pack", "print", "publish", "download", "deck"})
+        self.assertEqual(set(COMMANDS), {"export", "pack", "print", "publish", "download", "import", "deck"})
         for command in COMMANDS:
             self.assertRegex(output.getvalue(), rf"(?m)^  {command} +\S")
         self.assertIn("quarkfoil COMMAND --help", output.getvalue())

@@ -133,6 +133,18 @@ This reconstructs a non-destructive, editable project from the published
 Markdown and its content-addressed figures. See the
 [download guide](docs/DOWNLOAD.md).
 
+## Import a PowerPoint presentation
+
+```powershell
+quarkfoil import path\to\talk.pptx --output talk
+```
+
+This converts text, native equations (as LaTeX), pictures, shapes, arrows,
+tables, notes, sections, and entrance animations into an editable deck, and
+writes a report of everything it approximated or left out, as a starting point
+for refining the deck by hand or with an AI assistant. See the
+[import guide](docs/IMPORT.md).
+
 ## Documentation
 
 - [Installation and command-line use](docs/INSTALLATION.md)

@@ -48,6 +48,7 @@ app/modules/player.js      Presentation-only static player
 src/scientific_slides/     Python launcher, local server, exporter, printer
 src/scientific_slides/downloader.py  Published-talk project reconstruction
 src/scientific_slides/browser.py     Headless browser driver (CDP and WebDriver BiDi)
+src/scientific_slides/importers/     PowerPoint import: package, OMML-to-LaTeX, converter
 example/                   Maintained sample presentation and figures
 tests/                     Python tests and the Edge browser CI harness
 docs/                      User, format, security, export, and developer docs
@@ -187,6 +188,35 @@ The distribution and command-line tool are named `quarkfoil`.
   site, whose older runtime lacks the readiness signal printing waits for.
   Assemble everything before writing anything; check for a browser before
   downloading. A differing archive or any existing PDF needs `--force`.
+
+### Importing from PowerPoint
+
+- `quarkfoil import TALK.pptx --output DIRECTORY` converts a presentation into
+  an editable project: the deck, the media it references under `figures/`,
+  and `TALK.import.json`. It is a deterministic first pass for people and
+  agents to refine, not a promise of visual identity.
+- The importer lives in `src/scientific_slides/importers/` and is loaded only
+  by `import`. It reads the package with the standard library: no PowerPoint,
+  LibreOffice, `python-pptx`, or other new dependency. A further source format
+  is another module behind the same verb, not a new verb.
+- Treat the `.pptx` as untrusted. Read parts by name and never extract the
+  archive; size-limit every part before decompressing it; generate output
+  names rather than trusting archive paths; never fetch an externally linked
+  picture or video; keep only `http`, `https`, and `mailto` links.
+- Every object is accounted for in the report with its deck ID and a fidelity
+  of `exact`, `approximate`, `review`, or `dropped`, with notes saying what
+  differs. Never drop or approximate an object silently. The generated deck
+  must parse without diagnostics; the report repeats any that occur.
+- Prefer native Quarkfoil objects. Fall back to an SVG drawing in `figures/`
+  only for geometry no primitive represents, and never rasterize.
+- Keep PowerPoint geometry when the structure is uncertain. A grid layout is
+  chosen only when the slide's content clearly is one; a title stays a
+  Quarkfoil title only where Quarkfoil would draw it uncovered.
+- Write through a temporary sibling like `pack`: reuse an existing
+  destination, keep unrelated files, report differing files as conflicts
+  unless `--force`.
+- Test with synthetic packages built in `tests/test_import_pptx.py`. Never
+  commit real presentations, which are the user's private material.
 
 ### Printing a PDF
 

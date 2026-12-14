@@ -19,6 +19,11 @@ Quarkfoil is a local editing tool, not a hardened multi-user web service.
   Recovered paths stay inside the chosen output directory, and asset URLs and
   redirects must remain on the published page's origin. Downloaded Markdown
   and assets are stored as project data; Quarkfoil does not execute them.
+- `quarkfoil import` reads a `.pptx` file as untrusted data. Package parts are
+  read by name and never extracted, each is size-limited before it is
+  decompressed, and output file names are generated, not taken from the
+  archive. Pictures or videos linked from the internet are reported, not
+  fetched. Only `http`, `https`, and `mailto` hyperlinks are kept.
 - The online icon picker contacts Iconify only after an explicit search. Results
   are restricted to an allowlist, downloaded by the local server, checked for
   active or externally loaded SVG content, and then used through `<img>` like
