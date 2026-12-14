@@ -3,6 +3,7 @@ import { SHAPES } from "./shapes.js";
 const LAYOUTS = new Set(["1", "1-1", "1-2", "2-1", "0", "front", "free"]);
 export const THEMES = ["scientific-light", "scientific-dark"];
 const THEME_SET = new Set(THEMES);
+const TITLE_ALIGN_SET = new Set(["left", "center", "right"]);
 const CELL_NAMES = new Set(["core", "left", "right", "top-left", "bottom-left", "top-right", "bottom-right"]);
 const CELLS_BY_LAYOUT = {
   "1": ["core"],
@@ -497,9 +498,13 @@ export function parseDeck(source) {
     });
   }
   if (front.metadata.theme && !THEME_SET.has(String(front.metadata.theme))) diagnostics.push({ level: "warning", message: `Unknown deck theme '${front.metadata.theme}', using scientific-light` });
+  const titleAlign = front.metadata.defaults?.["title-align"];
+  if (titleAlign !== undefined && !TITLE_ALIGN_SET.has(String(titleAlign))) diagnostics.push({ level: "warning", message: `Unknown defaults.title-align '${titleAlign}', using left` });
   for (const slide of slides) {
     const theme = slide.headingAttrs.values.theme;
     if (theme && !THEME_SET.has(theme)) diagnostics.push({ level: "warning", slide: slide.index + 1, message: `Unknown theme '${theme}', using the deck theme` });
+    const align = slide.headingAttrs.values["title-align"];
+    if (align && !TITLE_ALIGN_SET.has(align)) diagnostics.push({ level: "warning", slide: slide.index + 1, message: `Unknown title-align '${align}', using the deck default` });
     for (const name of ["background", "foreground"]) {
       const color = slide.headingAttrs.values[name];
       if (color && !/^#[0-9a-f]{6}(?:[0-9a-f]{2})?$/i.test(color)) diagnostics.push({ level: "warning", slide: slide.index + 1, message: `Invalid ${name} color '${color}', using the theme color` });

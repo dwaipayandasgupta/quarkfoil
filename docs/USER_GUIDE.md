@@ -111,6 +111,8 @@ elements sharing an index appear together. For example:
 
 Click an empty part of the slide to show slide-wide Properties. Theme chooses
 the deck default, Scientific light, or Scientific dark for that slide.
+Title alignment places that slide's title on the left, center, or right, or
+follows the deck's `defaults.title-align`.
 Show footer controls whether that slide displays its inherited or
 slide-specific footer; enabling it again removes the slide override.
 Background and Foreground create explicit color overrides; the reset buttons

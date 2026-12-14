@@ -61,6 +61,7 @@ The supported preface fields are:
 | `aspect-ratio` | Intended slide aspect ratio | `16:9` |
 | `theme` | Default presentation theme (`scientific-light` or `scientific-dark`) | `scientific-light` |
 | `defaults.footer` | Markdown footer inherited by slides | Empty |
+| `defaults.title-align` | Title alignment inherited by slides: `left`, `center`, or `right` | `left` |
 | `assets.figures` | Folder used for newly imported images | `figures` |
 | `assets.include` | Additional folders copied completely during static export | Empty list |
 | `bibliography` | Project-relative BibTeX bibliography | `references.bib` in the editor |
@@ -232,6 +233,26 @@ attribute:
 ```
 
 Removing `footer="none"` restores the footer.
+
+Titles are left-aligned unless the deck or the slide says otherwise. A heading
+attribute aligns one slide's title, and `defaults.title-align` sets the deck's
+default:
+
+```markdown
+---
+defaults:
+  title-align: center
+---
+
+## Centered by default {.layout-1}
+
+---
+
+## Right-aligned title {.layout-1 title-align="right"}
+```
+
+The values are `left`, `center`, and `right`. Removing the attribute restores
+the deck default.
 
 ## Markdown and equations
 

@@ -467,6 +467,22 @@ function assertThemes() {
   assert(!deck.slides[1].headingAttrs.values.theme && !deck.slides[1].headingAttrs.values.background && !deck.slides[1].headingAttrs.values.footer, "inherited slide appearance values do not occupy source state");
 }
 
+function assertTitleAlignment() {
+  let deck = parseDeck("---\ndefaults:\n  title-align: center\n---\n\n## Inherited {.layout-1}\n\n---\n\n## Own {.layout-1 title-align=\"right\"}\n\n---\n\n## Bad {.layout-1 title-align=\"middle\"}\n");
+  const fixture = document.createElement("div");
+  document.body.append(fixture);
+  renderDeck(deck, fixture, source => source);
+  const titles = [...fixture.querySelectorAll(".slide-title")].map(title => getComputedStyle(title).textAlign);
+  fixture.remove();
+  assert(titles[0] === "center" && titles[1] === "right", `title alignment follows the deck default and slide attribute (${titles.join(", ")})`);
+  assert(titles[2] === "center", "an unknown slide title alignment falls back to the deck default");
+  assert(deck.diagnostics.some(item => item.slide === 3 && item.message.includes("title-align")), "unknown title alignment is diagnosed");
+  deck = parseDeck(updateSlideProperties(deck, 1, { "title-align": null }));
+  assert(!deck.slides[1].headingAttrs.values["title-align"] && deck.slides[1].raw.startsWith("## Own {.layout-1}"), "clearing title alignment restores inheritance in source");
+  deck = parseDeck(updateSlideProperties(deck, 0, { "title-align": "left" }));
+  assert(deck.slides[0].raw.startsWith('## Inherited {.layout-1 title-align="left"}'), "title alignment serializes as a heading attribute");
+}
+
 function assertTables() {
   const fixture = document.createElement("div");
   fixture.className = "reveal";
@@ -1019,6 +1035,7 @@ try {
   assertCitations();
   assertMultilineInlineMath();
   assertThemes();
+  assertTitleAlignment();
   assertSidebarVisibility();
   assertTables();
   assertTypography();

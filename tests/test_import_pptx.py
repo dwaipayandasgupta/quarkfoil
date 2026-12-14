@@ -579,6 +579,19 @@ class ImportTests(unittest.TestCase):
         self.assertEqual(objects["image-8"]["fidelity"], "review")
         self.assertIn("retype it as LaTeX", objects["image-8"]["notes"][0])
 
+    def test_title_alignment_becomes_a_deck_default_and_slide_overrides(self) -> None:
+        def titled(text: str, align: str) -> dict:
+            body = f'<a:p><a:pPr algn="{align}"/><a:r><a:t>{text}</a:t></a:r></a:p>'
+            return {"xml": slide(shape(2, "Title", body, ph='<p:ph type="title"/>'))}
+
+        build_pptx(self.source, [titled("One", "ctr"), titled("Two", "ctr"), titled("Three", "r")])
+        _, text, report = self.imported()
+        self.assertIn("defaults:\n  title-align: center", text)
+        self.assertIn("## One {.layout-1}", text)
+        self.assertIn('## Three {.layout-1 title-align="right"}', text)
+        self.assertEqual(parse_deck(text).diagnostics, [])
+        self.assertTrue(all(slide_report["layout"] == "1" for slide_report in report["slides"]))
+
     def test_cli_reports_and_fails_cleanly(self) -> None:
         self.standard_deck()
         output, errors = StringIO(), StringIO()

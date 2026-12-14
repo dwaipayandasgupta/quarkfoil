@@ -199,8 +199,9 @@ deck-wide metadata, and a line containing only `---` separates items.
 
 Common front-matter fields are `title`, `author`, `subtitle`, `date`, `event`,
 `series`, `part`, `aspect-ratio`, `theme`, `bibliography`, `assets`, and
-`defaults.footer`. Publishing requires `date`. Themes are `scientific-light`
-and `scientific-dark`; the current canvas is 16:9.
+`defaults.footer`, and `defaults.title-align`. Publishing requires `date`.
+Themes are `scientific-light` and `scientific-dark`; the current canvas is
+16:9.
 
 Minimal document:
 
@@ -224,7 +225,9 @@ Quantum Simulation School
 ```
 
 Every slide starts with a Markdown heading carrying a `.layout-*` class.
-Consecutive heading lines belong to the visible title region. A section is an
+Consecutive heading lines belong to the visible title region, aligned by the
+heading attribute `title-align="left|center|right"` or the deck's
+`defaults.title-align`. A section is an
 editor-only item such as `# Methods {#methods .section}`. A trashed slide has
 the `.trashed` class, sits in the `# Trash {#quarkfoil-trash .section .trash}`
 section at the end, and is omitted from Present mode and exports. Trash and
@@ -760,8 +763,10 @@ Known systematic differences:
 - The deck uses Quarkfoil fonts. Text that PowerPoint never wrapped has 15%
   extra width; wrapped text may still take more lines.
 - Slide titles use the Quarkfoil theme's title style, not PowerPoint's color
-  and size. A slide whose PowerPoint title sat elsewhere, or under a filled
-  shape, uses layout Free with the title as an overlay `#title-text`.
+  and size, but keep their alignment: `defaults.title-align` in front matter,
+  or `title-align="left|center|right"` on a slide heading. A slide whose
+  PowerPoint title sat elsewhere, or under a filled shape, uses layout Free
+  with the title as an overlay `#title-text`.
 - Objects from the slide master and layout are overlays named `template-…`
   and locked. Repeated logos and bars are candidates for a shared design or
   for removal.

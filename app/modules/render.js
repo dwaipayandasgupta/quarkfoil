@@ -302,6 +302,16 @@ function findCell(slide, name) {
   return slide.cells.find(cell => cell.id === name) || (name === "core" ? slide.cells[0] : null);
 }
 
+const TITLE_ALIGNMENTS = new Set(["left", "center", "right"]);
+
+// A slide's own title-align, else the deck's defaults.title-align; null keeps the stylesheet's.
+export function titleAlignment(slide, metadata) {
+  const own = slide.headingAttrs.values["title-align"];
+  if (TITLE_ALIGNMENTS.has(own)) return own;
+  const inherited = metadata?.defaults?.["title-align"];
+  return TITLE_ALIGNMENTS.has(inherited) ? inherited : null;
+}
+
 function renderSlide(slide, metadata, assetResolver, bibliography) {
   const section = document.createElement("section");
   const deckTheme = THEMES.includes(String(metadata?.theme)) ? String(metadata.theme) : "scientific-light";
@@ -327,6 +337,8 @@ function renderSlide(slide, metadata, assetResolver, bibliography) {
     const title = document.createElement("div");
     title.className = "slide-title";
     title.innerHTML = titleMarkdown(slide.titleSource);
+    const align = titleAlignment(slide, metadata);
+    if (align) title.style.textAlign = align;
     frame.append(title);
   } else section.classList.add("no-title");
 

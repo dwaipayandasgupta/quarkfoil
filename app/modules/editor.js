@@ -453,6 +453,7 @@ export class DesignEditor {
     document.querySelector("#layout-select").addEventListener("change", event => this.changeLayout(event.target.value));
     document.querySelector("#prop-slide-theme").addEventListener("change", event => this.applySlideProperties({ theme: event.target.value || null }));
     document.querySelector("#prop-slide-position").addEventListener("change", () => this.applySlidePosition());
+    document.querySelector("#prop-slide-title-align").addEventListener("change", event => this.applySlideProperties({ "title-align": event.target.value || null }));
     document.querySelector("#prop-slide-footer").addEventListener("change", event => this.applySlideProperties({ footer: event.target.checked ? null : "none" }));
     for (const name of ["background", "foreground"]) {
       bindColorControl(`prop-slide-${name}`, () => this.applySlideProperties({ [name]: colorControlValue(`prop-slide-${name}`) }));
@@ -834,6 +835,9 @@ export class DesignEditor {
     const style = getComputedStyle(section);
     document.querySelector("#prop-slide-theme").value = slide.headingAttrs.values.theme || "";
     document.querySelector("#prop-slide-footer").checked = slide.headingAttrs.values.footer !== "none";
+    const titleAlign = document.querySelector("#prop-slide-title-align");
+    titleAlign.value = ["left", "center", "right"].includes(slide.headingAttrs.values["title-align"]) ? slide.headingAttrs.values["title-align"] : "";
+    titleAlign.disabled = !slide.titleSource || slide.layout === "free";
     setColorControl("prop-slide-background", style.getPropertyValue("--slide-background"), "#fbfcfd");
     setColorControl("prop-slide-foreground", style.getPropertyValue("--slide-foreground"), "#17202a");
     const overrides = ["background", "foreground"].filter(name => slide.headingAttrs.values[name]);

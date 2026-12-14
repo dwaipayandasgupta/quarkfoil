@@ -17,6 +17,7 @@ import yaml
 
 LAYOUTS = frozenset(("1", "1-1", "1-2", "2-1", "0", "front", "free"))
 THEMES = ("scientific-light", "scientific-dark")
+TITLE_ALIGNMENTS = ("left", "center", "right")
 CELL_NAMES = frozenset(("core", "left", "right", "top-left", "bottom-left", "top-right", "bottom-right"))
 SHAPES = frozenset(("rectangle", "rounded-rectangle", "ellipse", "circle", "diamond", "triangle", "hexagon", "cross", "x", "star", "cloud", "callout", "left-brace", "right-brace", "arc"))
 _COLOR = re.compile(r"^#[0-9a-f]{6}(?:[0-9a-f]{2})?$", re.IGNORECASE)
@@ -554,10 +555,16 @@ def parse_deck(source: str) -> Deck:
             ))
     if metadata.get("theme") and str(metadata["theme"]) not in THEMES:
         diagnostics.append(Diagnostic("warning", f"Unknown deck theme '{metadata['theme']}', using scientific-light"))
+    defaults = metadata.get("defaults")
+    if isinstance(defaults, dict) and "title-align" in defaults and str(defaults["title-align"]) not in TITLE_ALIGNMENTS:
+        diagnostics.append(Diagnostic("warning", f"Unknown defaults.title-align '{defaults['title-align']}', using left"))
     for slide in slides:
         theme = slide.heading_attrs.values.get("theme")
         if theme and theme not in THEMES:
             diagnostics.append(Diagnostic("warning", f"Unknown theme '{theme}', using the deck theme", slide=slide.index + 1))
+        align = slide.heading_attrs.values.get("title-align")
+        if align and align not in TITLE_ALIGNMENTS:
+            diagnostics.append(Diagnostic("warning", f"Unknown title-align '{align}', using the deck default", slide=slide.index + 1))
         for name in ("background", "foreground"):
             color = slide.heading_attrs.values.get(name)
             if color and not _COLOR.fullmatch(color):

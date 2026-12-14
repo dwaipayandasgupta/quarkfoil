@@ -7,6 +7,16 @@ All notable changes to Quarkfoil are documented here. The project follows
 
 ### Added
 
+- Add a `title-align` slide attribute and a `defaults.title-align` deck
+  default for left, centered, or right-aligned titles, with a Title alignment
+  control among the slide Properties.
+
+- Add `quarkfoil import TALK.pptx --output DIRECTORY` to convert a PowerPoint
+  presentation into an editable project with a report that rates every object.
+  It converts native and IguanaTeX equations to LaTeX, draws ink from its
+  strokes, and converts video, TIFF, and metafiles for browsers with FFmpeg
+  and Inkscape when they are installed.
+
 - Expose every browser-supported `Math` function and numeric constant to plot
   expressions, including hyperbolic functions such as `cosh`.
 

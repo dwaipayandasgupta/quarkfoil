@@ -99,9 +99,12 @@ leave it behind.
   in PowerPoint. Boxes that PowerPoint never wraps receive 15% extra width.
 - **Equations.** KaTeX sets math about 20% larger than Cambria Math at the same
   size, so equation-heavy regions are the first to overflow.
-- **Titles.** Titles use the Quarkfoil title style. When the PowerPoint title
-  sits away from the top left, or under a picture or filled shape, the slide
-  uses the Free layout and keeps the title as a positioned overlay.
+- **Titles.** Titles use the Quarkfoil title style but keep their left,
+  centered, or right alignment: the alignment most titles share becomes
+  `defaults.title-align`, and other slides carry `title-align`. When the
+  PowerPoint title sits away from the top of the slide, or under a picture or
+  filled shape, the slide uses the Free layout and keeps the title as a
+  positioned overlay.
 - **Shapes.** Presets without a Quarkfoil equivalent become SVG drawings or,
   for curved block arrows, native arcs. A few rare presets are dropped and
   reported. Gradients use their first color; patterns their foreground.

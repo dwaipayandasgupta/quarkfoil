@@ -1796,10 +1796,16 @@ class Converter:
                 item["hidden"] = False
                 item["report"].hidden = False  # type: ignore[union-attr]
                 item["report"].warn("Every slide was hidden in PowerPoint; this one is kept visible")  # type: ignore[union-attr]
+        # The deck's title alignment is the one most content-slide titles use.
+        alignments = [item["title_align"] for item in rendered if item["title_align"] and not item["front"]]
+        alignments = alignments or [item["title_align"] for item in rendered if item["title_align"]]
+        title_align = max(("left", "center", "right"), key=alignments.count) if alignments else "left"
+        if alignments.count("left") == alignments.count(title_align):
+            title_align = "left"
         chunks: list[str] = []
         trash: list[str] = []
         for item in rendered:
-            text = self.finish_slide(item, shared_footer)
+            text = self.finish_slide(item, shared_footer, title_align)
             if item["hidden"]:
                 trash.append(text)
                 continue
@@ -1826,8 +1832,13 @@ class Converter:
         metadata["aspect-ratio"] = "16:9" if abs(ratio - 16 / 9) < 0.02 else ("4:3" if abs(ratio - 4 / 3) < 0.02 else f"{self.width:.0f}:{self.height:.0f}")
         metadata["theme"] = deck_theme
         metadata["assets"] = {"figures": self.figures}
+        defaults: dict[str, str] = {}
         if shared_footer:
-            metadata["defaults"] = {"footer": shared_footer}
+            defaults["footer"] = shared_footer
+        if title_align != "left":
+            defaults["title-align"] = title_align
+        if defaults:
+            metadata["defaults"] = defaults
         front = yaml.safe_dump(metadata, sort_keys=False, allow_unicode=True, width=1000).strip()
         deck = "---\n" + front + "\n---\n\n" + "\n\n---\n\n".join(chunks) + "\n"
         self.files[self.deck_name] = deck.encode("utf-8")
@@ -1986,12 +1997,17 @@ class Converter:
             footer = markdown(footer_item.text, hard_break=" ").replace("\n", " ").strip() or None
         notes = self.notes(part) if self.include_notes else ""
         return {
+            "title_align": _title_alignment(title_item) if title_item is not None and not title_overlay else None,
+            "front": layout == "front",
             "lines": lines, "hidden": hidden, "section": section, "footer": footer, "title": title,
             "notes": notes, "report": report,
         }
 
-    def finish_slide(self, item: dict[str, object], shared_footer: str | None) -> str:
+    def finish_slide(self, item: dict[str, object], shared_footer: str | None, title_align: str = "left") -> str:
         lines = list(item["lines"])  # type: ignore[arg-type]
+        align = item.get("title_align")
+        if align and align != title_align:
+            lines[0] = lines[0][:-1] + f' title-align="{align}"}}'
         footer = item["footer"]
         if shared_footer and not footer:
             lines[0] = lines[0][:-1] + ' footer="none"}'
@@ -2007,10 +2023,16 @@ class Converter:
         """Why a Quarkfoil slide title would not stand in for the PowerPoint one, if it would not."""
         x, y = title.x / self.width * 100, title.y / self.height * 100
         w, h = title.w / self.width * 100, title.h / self.height * 100
-        if y + h / 2 > 20 or not (x < 25 or w > 60):
-            return "the PowerPoint title is not at the top left, where Quarkfoil draws slide titles"
+        alignment = _title_alignment(title)
+        # Where the aligned text sits in PowerPoint: its left edge, center, or right edge.
+        anchor = {"left": x, "center": x + w / 2, "right": x + w}[alignment]
+        expected = {"left": 4.5, "center": 50.0, "right": 95.5}[alignment]
+        if y + h / 2 > 20 or not (w > 60 or abs(anchor - expected) < 20):
+            return f"the PowerPoint title is not at the top {alignment}, where Quarkfoil would draw it"
         characters = len(title.text.plain()) if title.text else 0
-        extent = (4.5, 5.7, 4.5 + min(91.0, characters * 1.8 + 2), 15.6)  # Rendered title text, in percent.
+        width = min(91.0, characters * 1.8 + 2)
+        left_edge = {"left": 4.5, "center": 50 - width / 2, "right": 95.5 - width}[alignment]
+        extent = (left_edge, 5.7, left_edge + width, 15.6)  # Rendered title text, in percent.
         for item in content:
             covering = item.kind in ("picture", "video", "custom", "table") or (
                 item.kind == "shape" and item.fill is not None and item.fill.alpha > 0.05
@@ -2640,3 +2662,8 @@ def iguanatex_latex(source: str) -> tuple[str | None, list[str]]:
         math = " ".join(macros) + "\n" + math
         notes.append("preamble macros copied into the equation")
     return math, notes
+
+
+def _title_alignment(title: Item) -> str:
+    """How PowerPoint aligns a title's text: left, center, or right."""
+    return dominant_alignment(title.text) if title.text is not None and not title.text.empty else "left"
