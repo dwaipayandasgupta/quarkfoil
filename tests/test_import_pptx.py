@@ -6,12 +6,14 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 from xml.etree import ElementTree as ET
 import zipfile
 
-from scientific_slides import main
+from scientific_slides import main, media
 from scientific_slides.importers import PresentationImportError, import_presentation
-from scientific_slides.importers import omml
+from scientific_slides.importers import inkml, omml
+from scientific_slides.importers.pptx import iguanatex_latex
 from scientific_slides.importers.ooxml import Color, Theme, resolve_color
 from scientific_slides.parser import parse_deck
 
@@ -113,7 +115,8 @@ def relationships(entries: list[tuple[str, str, str]]) -> str:
     return f'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{body}</Relationships>'
 
 
-def build_pptx(path: Path, slides: list[dict], *, size=(12192000, 6858000), sections: str = "", core_title: str = "") -> None:
+def build_pptx(path: Path, slides: list[dict], *, size=(12192000, 6858000), sections: str = "", core_title: str = "",
+               parts: dict[str, bytes | str] | None = None) -> None:
     """Write a minimal but complete .pptx: theme, master, layouts, slides, notes, and media."""
     with zipfile.ZipFile(path, "w") as archive:
         archive.writestr("[Content_Types].xml", '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>')
@@ -143,6 +146,8 @@ def build_pptx(path: Path, slides: list[dict], *, size=(12192000, 6858000), sect
                 relationships([("rId1", "slideMaster", "../slideMasters/slideMaster1.xml")]),
             )
         archive.writestr("ppt/media/image1.png", PNG)
+        for name, data in (parts or {}).items():
+            archive.writestr(name, data)
         for index, item in enumerate(slides, start=1):
             archive.writestr(f"ppt/slides/slide{index}.xml", item["xml"])
             rels = [("rId1", "slideLayout", f"../slideLayouts/slideLayout{item.get('layout', 1)}.xml"),
@@ -210,6 +215,75 @@ class OmmlTests(unittest.TestCase):
 
     def test_unknown_letters_are_set_as_text(self) -> None:
         self.assertEqual(omml_latex(run("ó")), r"\text{ó}")
+
+
+INK = """<inkml:ink xmlns:inkml="http://www.w3.org/2003/InkML"><inkml:definitions>
+<inkml:context xml:id="ctx0"><inkml:inkSource xml:id="inkSrc0"><inkml:traceFormat>
+<inkml:channel name="X" type="integer" units="cm"/><inkml:channel name="Y" type="integer" units="cm"/>
+<inkml:channel name="F" type="integer" max="32767" units="dev"/></inkml:traceFormat><inkml:channelProperties>
+<inkml:channelProperty channel="X" name="resolution" value="1000" units="1/cm"/></inkml:channelProperties>
+</inkml:inkSource></inkml:context><inkml:brush xml:id="br0"><inkml:brushProperty name="width" value="0.2" units="cm"/>
+<inkml:brushProperty name="color" value="#00AA00"/></inkml:brush></inkml:definitions>
+<inkml:trace contextRef="#ctx0" brushRef="#br0">0 0 16384,'100'0'0,"-100"100"0</inkml:trace></inkml:ink>"""
+
+IGUANATEX = (
+    "\\documentclass{article}&#xA;\\usepackage{amsmath,braket}&#xA;\\newcommand{\\Hp}{H_\\text{P}}&#xA;"
+    "\\pagestyle{empty}&#xA;\\begin{document}&#xA;\\begin{align*} \\Hp &amp;= \\ket{0} \\end{align*}&#xA;\\end{document}"
+)
+
+
+class MediaTests(unittest.TestCase):
+    def test_formats_come_from_the_bytes(self) -> None:
+        self.assertEqual(media.sniff(PNG), "png")
+        self.assertEqual(media.sniff(b"\xff\xd8\xff\xe0\x00\x10JFIF"), "jpg")
+        self.assertEqual(media.sniff(b"RIFF\x00\x00\x00\x00AVI LIST"), "avi")
+        self.assertEqual(media.sniff(b"MM\x00*\x00\x00"), "tiff")
+        self.assertEqual(media.sniff(b"\x01\x00\x00\x00" + b"\x00" * 36 + b" EMF"), "emf")
+        self.assertIsNone(media.sniff(b"plain text"))
+
+    def test_metafile_svg_gets_a_view_box(self) -> None:
+        svg = media.scalable_svg(b'<svg width="25.4mm" height="12.7mm"><g/></svg>')
+        self.assertIn(b'viewBox="0 0 96.000 48.000"', svg)
+        unchanged = b'<svg viewBox="0 0 1 1" width="2"/>'
+        self.assertEqual(media.scalable_svg(unchanged), unchanged)
+
+    def test_import_encoding_needs_no_ffprobe(self) -> None:
+        suffix, arguments = media.encoding_plan({"libx264"})
+        self.assertEqual(suffix, ".mp4")
+        self.assertEqual(arguments[arguments.index("-pix_fmt") + 1], "yuv420p")
+        self.assertEqual(media.encoding_plan(set())[0], ".webm")
+
+
+class InkTests(unittest.TestCase):
+    def test_trace_differences(self) -> None:
+        # Explicit, then first differences, then second differences.
+        points = inkml.decode_trace("10 20,'5'-5,'5'-5,\"0\"1,1 1", 2)
+        self.assertEqual(points, [[10, 20], [15, 15], [20, 10], [25, 6], [31, 3]])
+
+    def test_strokes_become_svg_with_pressure_width(self) -> None:
+        ink = inkml.read(ET.fromstring(INK))
+        self.assertEqual(ink.bounds(), (0, 0, 100, 100))
+        self.assertAlmostEqual(ink.strokes[0].scale, 1.0, places=3)
+        document, margin = inkml.svg(ink)
+        self.assertAlmostEqual(margin, 100, places=1)
+        self.assertIn('stroke="#00AA00"', document)
+        self.assertIn('stroke-width="200.0"', document)
+        self.assertIn('viewBox="0 0 300.0 300.0"', document)
+
+
+class IguanaTexTests(unittest.TestCase):
+    def test_display_environments_and_macros(self) -> None:
+        source = ET.fromstring(f'<t v="{IGUANATEX}"/>').get("v")
+        latex, notes = iguanatex_latex(source)
+        self.assertEqual(latex, "\\newcommand{\\Hp}{H_\\text{P}}\n\\begin{aligned}\\Hp &= \\ket{0}\\end{aligned}")
+        self.assertIn("preamble macros copied into the equation", notes)
+
+    def test_inline_and_rejected_sources(self) -> None:
+        self.assertEqual(iguanatex_latex("\\begin{document}$x^2$\\end{document}")[0], "\\textstyle x^2")
+        self.assertIsNone(iguanatex_latex("\\begin{document}Text and $x$\\end{document}")[0])
+        latex, notes = iguanatex_latex("\\usepackage{physics}\\begin{document}\\[\\dv{f}{x}\\]\\end{document}")
+        self.assertEqual(latex, "\\dv{f}{x}")
+        self.assertIn("physics", notes[0])
 
 
 class ColorTests(unittest.TestCase):
@@ -411,6 +485,99 @@ class ImportTests(unittest.TestCase):
         self.assertIn("data:image/png;base64,", svg)
         notes = next(entry for entry in report["slides"][0]["objects"] if entry["id"] == "image-5")["notes"][0]
         self.assertIn("crop and mirroring and ellipse clip", notes)
+
+    def picture(self, sid: int, rid: str, extra: str = "", nv: str = "<p:nvPr/>") -> str:
+        return (
+            f'<p:pic><p:nvPicPr><p:cNvPr id="{sid}" name="Picture {sid}"/><p:cNvPicPr/>{nv}</p:nvPicPr>'
+            f'<p:blipFill><a:blip r:embed="{rid}"/><a:stretch/></p:blipFill>'
+            '<p:spPr><a:xfrm><a:off x="1219200" y="685800"/><a:ext cx="2438400" cy="1371600"/></a:xfrm>'
+            f'<a:prstGeom prst="rect"/></p:spPr></p:pic>{extra}'
+        )
+
+    def test_pictures_are_named_by_their_real_format(self) -> None:
+        jpeg = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00" + b"\x00" * 32
+        build_pptx(self.source, [{"xml": slide(self.picture(5, "rId3") + self.picture(6, "rId4")),
+                                  "rels": [("rId3", "image", "../media/image7.bin"), ("rId4", "image", "../media/photo.jfif")]}],
+                   parts={"ppt/media/image7.bin": PNG, "ppt/media/photo.jfif": jpeg})
+        result, text, _ = self.imported()
+        self.assertIn("(figures/image7.png)", text)
+        self.assertIn("(figures/photo.jpg)", text)
+        self.assertFalse((result.project / "figures" / "image7.bin").exists())
+
+    def test_videos_are_converted_with_ffmpeg_or_flagged(self) -> None:
+        avi = b"RIFF\x00\x00\x00\x00AVI LIST" + b"\x00" * 64
+        video = (
+            '<p:pic><p:nvPicPr><p:cNvPr id="5" name="Movie"/><p:cNvPicPr/><p:nvPr><a:videoFile r:link="rId3"/>'
+            '<p:extLst><p:ext uri="{DAA4B4D4-6D71-4841-9C94-3DE7FCFB9230}">'
+            '<p14:media xmlns:p14="http://schemas.microsoft.com/office/powerpoint/2010/main" r:embed="rId3"/>'
+            '</p:ext></p:extLst></p:nvPr></p:nvPicPr><p:blipFill><a:blip/><a:stretch/></p:blipFill>'
+            '<p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="2438400" cy="1371600"/></a:xfrm></p:spPr></p:pic>'
+        )
+        build_pptx(self.source, [{"xml": slide(video), "rels": [("rId3", "video", "../media/media1.avi")]}],
+                   parts={"ppt/media/media1.avi": avi})
+
+        def convert(source: Path, directory: Path, stem: str) -> tuple[Path, Path]:
+            self.assertEqual(source.read_bytes(), avi)
+            (directory / f"{stem}.mp4").write_bytes(b"mp4")
+            (directory / f"{stem}-poster.jpg").write_bytes(b"jpg")
+            return directory / f"{stem}.mp4", directory / f"{stem}-poster.jpg"
+
+        with mock.patch("scientific_slides.media.convert_video", side_effect=convert):
+            result, text, report = self.imported()
+        self.assertIn('src="figures/media1.mp4"', text)
+        self.assertIn('poster="figures/media1-poster.jpg"', text)
+        self.assertFalse((result.project / "figures" / "media1.avi").exists())
+        entry = next(item for item in report["slides"][0]["objects"] if item["kind"] == "video")
+        self.assertEqual(entry["fidelity"], "approximate")
+        self.assertIn("AVI video converted for browsers with FFmpeg", entry["notes"])
+
+        with mock.patch("shutil.which", return_value=None):
+            result, text, report = self.imported(force=True)
+        self.assertIn('src="figures/media1.avi"', text)
+        entry = next(item for item in report["slides"][0]["objects"] if item["kind"] == "video")
+        self.assertEqual(entry["fidelity"], "review")
+        self.assertTrue(any("need ffmpeg, which is not installed" in warning or "needs ffmpeg" in warning
+                            for warning in report["warnings"]), report["warnings"])
+
+    def test_ink_is_drawn_from_its_strokes(self) -> None:
+        ink = (
+            '<p:contentPart xmlns:p14="http://schemas.microsoft.com/office/powerpoint/2010/main" r:id="rId3">'
+            '<p14:nvContentPartPr><p14:cNvPr id="7" name="Ink 7"/><p14:cNvContentPartPr/><p14:nvPr/></p14:nvContentPartPr>'
+            '<p14:xfrm><a:off x="360000" y="360000"/><a:ext cx="36000" cy="36000"/></p14:xfrm></p:contentPart>'
+        )
+        build_pptx(self.source, [{"xml": slide(ink), "rels": [("rId3", "customXml", "../ink/ink1.xml")]}],
+                   parts={"ppt/ink/ink1.xml": INK})
+        result, text, report = self.imported()
+        entry = next(item for item in report["slides"][0]["objects"] if item["kind"] == "ink")
+        self.assertEqual((entry["id"], entry["fidelity"]), ("ink-7", "approximate"))
+        svg = (result.project / "figures" / "ink-s01-7.svg").read_text(encoding="utf-8")
+        self.assertIn('stroke="#00AA00"', svg)
+        self.assertIn("figures/ink-s01-7.svg){fit=stretch}", text)
+        self.assertEqual(parse_deck(text).diagnostics, [])
+
+    def test_iguanatex_pictures_become_latex_and_equation_objects_are_flagged(self) -> None:
+        tagged = '<p:nvPr><p:custDataLst><p:tags r:id="rId5"/></p:custDataLst></p:nvPr>'
+        ole = (
+            '<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="8" name="Object 8"/><p:cNvGraphicFramePr/><p:nvPr/>'
+            '</p:nvGraphicFramePr><p:xfrm><a:off x="0" y="3000000"/><a:ext cx="1000000" cy="500000"/></p:xfrm>'
+            '<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/presentationml/2006/ole">'
+            '<p:oleObj progId="Equation.DSMT4" r:id="rId6"><p:embed/><p:pic><p:nvPicPr><p:cNvPr id="0" name=""/>'
+            '<p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="rId2"/><a:stretch/></p:blipFill>'
+            '<p:spPr/></p:pic></p:oleObj></a:graphicData></a:graphic></p:graphicFrame>'
+        )
+        tags = (f'<p:tagLst {NS}><p:tag name="LATEXADDIN" val="{IGUANATEX}"/>'
+                '<p:tag name="IGUANATEXSIZE" val="20"/></p:tagLst>')
+        build_pptx(self.source, [{"xml": slide(self.picture(5, "rId2", nv=tagged) + ole),
+                                  "rels": [("rId5", "tags", "../tags/tag1.xml")]}],
+                   parts={"ppt/tags/tag1.xml": tags})
+        _, text, report = self.imported()
+        self.assertIn('::: overlay {#equation-5 type="equation"', text)
+        self.assertIn("\\begin{aligned}\\Hp &= \\ket{0}\\end{aligned}", text)
+        self.assertEqual(parse_deck(text).diagnostics, [])
+        objects = {entry["id"]: entry for entry in report["slides"][0]["objects"]}
+        self.assertEqual(objects["equation-5"]["fidelity"], "approximate")
+        self.assertEqual(objects["image-8"]["fidelity"], "review")
+        self.assertIn("retype it as LaTeX", objects["image-8"]["notes"][0])
 
     def test_cli_reports_and_fails_cleanly(self) -> None:
         self.standard_deck()

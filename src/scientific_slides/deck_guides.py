@@ -737,9 +737,10 @@ The import is deterministic and positional. It keeps PowerPoint geometry
 rather than guessing intent, so refinement means restructuring, not
 recovering content. Work from the report:
 
-1. `diagnostics` must be empty; `warnings` list unplayable media (EMF, WMF,
-   TIFF, AVI, audio) that need converting and slide-wide losses such as exit
-   animations or motion paths.
+1. `diagnostics` must be empty; `warnings` list media browsers cannot show
+   because a converter (FFmpeg for video and TIFF, Inkscape for EMF and WMF)
+   is missing, and slide-wide losses such as exit animations or motion paths.
+   Ask the user to install the named tool and import again with --force.
 2. Each slide lists `layout`, `layout_reason`, and every object with an `id`
    (the overlay or cell ID in the deck), its PowerPoint `source` name, and a
    `fidelity`:

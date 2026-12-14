@@ -22,6 +22,7 @@ from http import HTTPStatus
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from . import media
 from .icons import ICON_COLLECTIONS, fetch_icon_svg, import_icon, search_icons
 from .paths import APP_ROOT, inside as _inside
 from .parser import canonical_text
@@ -79,60 +80,10 @@ class VideoConversionJob:
             process.terminate()
 
 
-def _video_duration(source: Path) -> float | None:
-    result = subprocess.run(
-        ["ffprobe", "-v", "error", "-show_entries", "format=duration:stream=duration", "-of", "json", str(source)],
-        capture_output=True,
-        check=True,
-        text=True,
-        timeout=30,
-    )
-    metadata = json.loads(result.stdout)
-    values = [metadata.get("format", {}).get("duration")]
-    values.extend(stream.get("duration") for stream in metadata.get("streams", []))
-    for value in values:
-        try:
-            duration = float(value)
-        except (TypeError, ValueError):
-            continue
-        if math.isfinite(duration) and duration > 0:
-            return duration
-    return None
-
-
-def _video_codecs(source: Path) -> tuple[str | None, str | None]:
-    result = subprocess.run(
-        ["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,codec_name", "-of", "json", str(source)],
-        capture_output=True,
-        check=True,
-        text=True,
-        timeout=30,
-    )
-    streams = json.loads(result.stdout).get("streams", [])
-    video = next((item.get("codec_name") for item in streams if item.get("codec_type") == "video"), None)
-    audio = next((item.get("codec_name") for item in streams if item.get("codec_type") == "audio"), None)
-    return video, audio
-
-
-def _ffmpeg_encoders() -> set[str]:
-    result = subprocess.run(
-        ["ffmpeg", "-v", "error", "-encoders"], capture_output=True, check=True, text=True, timeout=30,
-    )
-    return {match.group(1) for line in result.stdout.splitlines() if (match := re.match(r"^\s*[VAS.].....\s+(\S+)", line))}
-
-
-def _video_conversion_plan(source: Path) -> tuple[str, list[str]]:
-    video, audio = _video_codecs(source)
-    encoders = _ffmpeg_encoders()
-    h264_encoder = next((name for name in ("libx264", "libopenh264") if name in encoders), None)
-    if video == "h264" or h264_encoder:
-        video_args = ["-c:v", "copy"] if video == "h264" else ["-c:v", h264_encoder, "-crf", "23", "-preset", "veryfast"]
-        audio_args = ["-c:a", "copy"] if audio in {None, "aac", "mp3"} else ["-c:a", "aac", "-b:a", "128k"]
-        return ".mp4", [*video_args, *audio_args, "-movflags", "+faststart"]
-    return ".webm", [
-        "-c:v", "libvpx-vp9", "-crf", "32", "-b:v", "0", "-deadline", "good", "-cpu-used", "6", "-row-mt", "1",
-        "-c:a", "libopus", "-b:a", "128k",
-    ]
+_video_duration = media.video_duration
+_video_codecs = media.video_codecs
+_ffmpeg_encoders = media.ffmpeg_encoders
+_video_conversion_plan = media.video_conversion_plan
 
 
 def _video_progress(value: str, duration: float | None) -> float | None:

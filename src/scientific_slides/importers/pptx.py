@@ -17,13 +17,16 @@ import hashlib
 import math
 import posixpath
 import re
+import struct
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Callable
 from xml.etree.ElementTree import Element
 
 import yaml
 
-from . import omml
+from .. import media as conversion
+from . import inkml, omml
 from .ooxml import (
     A, A14, ASVG, DC, P, P14, R, Color, Package, PackageError, Theme, color_map,
     emu_to_px, number, resolve_color,
@@ -39,9 +42,23 @@ SLIDE_HEIGHT_PX = 720
 CELL_POINTS_PER_EM = 24.0
 EQUATION_POINTS_PER_EM = 24.0
 PROSE_POINTS_PER_EM = 16.32
+KATEX_SCALE = 1.21  # .katex { font-size: 1.21em } in the vendored stylesheet
 
 BROWSER_IMAGES = frozenset(("png", "jpg", "jpeg", "gif", "svg", "webp", "avif", "bmp", "ico"))
 BROWSER_VIDEOS = frozenset(("mp4", "webm", "m4v", "ogv"))
+# Extensions that name the same format, so a sniffed type does not rename them.
+SAME_FORMAT = {"jpg": {"jpg", "jpeg", "jpe"}, "tiff": {"tif", "tiff"}, "mp4": {"mp4", "m4v"}}
+MEDIA_NAMES = {
+    "emf": "Windows metafile (EMF)", "wmf": "Windows metafile (WMF)", "tif": "TIFF", "tiff": "TIFF",
+    "wdp": "HD Photo (WDP)", "jxr": "JPEG XR", "avi": "AVI video", "wmv": "WMV video", "mov": "QuickTime video",
+    "mkv": "Matroska video", "mpg": "MPEG-1 video", "mpeg": "MPEG video", "flv": "Flash video",
+    "3gp": "3GP video", "ogv": "Ogg video",
+}
+# Packages whose commands KaTeX provides, so an IguanaTeX preamble using them is safe.
+KATEX_PACKAGES = {
+    "amsmath", "amssymb", "amsfonts", "amsthm", "mathtools", "braket", "bm", "xcolor", "color",
+    "graphicx", "mathrsfs", "cancel", "inputenc", "fontenc", "lmodern", "geometry",
+}
 
 SHAPE_MAP = {
     "rect": "rectangle", "flowChartProcess": "rectangle", "roundRect": "rounded-rectangle",
@@ -184,6 +201,10 @@ class Item:
     shadow: bool = False
     gradient: bool = False
     text_color: Color | None = None
+    ink: str | None = None  # SVG drawn from an InkML part
+    latex: str | None = None  # equation source recovered from an IguanaTeX picture
+    latex_points: float | None = None
+    review: bool = False
     notes: list[str] = field(default_factory=list)
 
     @property
@@ -651,6 +672,10 @@ class SlideReader:
                 fill = _fill_element(properties) if properties is not None else None
                 self.read_tree(shape, origin, _group_transform(_xfrm(shape), transform), ancestors + (sid,),
                                fill if fill is not None else group_fill, part)
+            elif tag in (P + "contentPart", P14 + "contentPart"):
+                item = self.read_ink(shape, origin, transform, ancestors, part or self.context.part)
+                if item is not None:
+                    self.items.append(item)
             elif tag in (P + "sp", P + "cxnSp", P + "pic", P + "graphicFrame"):
                 try:
                     item = self.read_shape(shape, origin, transform, ancestors, group_fill, part or self.context.part)
@@ -661,6 +686,52 @@ class SlideReader:
                     continue
                 if item is not None:
                     self.items.append(item)
+
+    def read_ink(self, shape: Element, origin: str, transform: Transform, ancestors: tuple[str, ...],
+                 part: str) -> Item | None:
+        """Pen or highlighter strokes, drawn from their InkML part."""
+        # PowerPoint writes p:contentPart with p14 children; accept either namespace.
+        def child(parent: Element | None, name: str) -> Element | None:
+            if parent is None:
+                return None
+            found = parent.find(P14 + name)
+            return found if found is not None else parent.find(P + name)
+
+        identity = child(child(shape, "nvContentPartPr"), "cNvPr")
+        sid = identity.get("id", "0") if identity is not None else "0"
+        name = identity.get("name", "") if identity is not None else ""
+        if identity is not None and identity.get("hidden") in ("1", "true"):
+            return None
+        xfrm = child(shape, "xfrm")
+        off = xfrm.find(A + "off") if xfrm is not None else None
+        ext = xfrm.find(A + "ext") if xfrm is not None else None
+        if off is None or ext is None:
+            self.report.warn(f"Skipped ink {name!r} without a position")
+            return None
+        x, y, w, h, rot, fh, fv = transform(
+            number(off.get("x")), number(off.get("y")), number(ext.get("cx")), number(ext.get("cy")),
+            number(xfrm.get("rot")) / 60000, xfrm.get("flipH") == "1", xfrm.get("flipV") == "1",
+        )
+        item = Item(sid, name, "ink", x, y, w, h, rotation=rot % 360, flip_h=fh, flip_v=fv, origin=origin,
+                    ancestors=ancestors)
+        relationship = self.context.package.target(part, shape.get(R + "id"))
+        if relationship is None or relationship.external or not self.context.package.has(relationship.target):
+            item.notes.append("ink strokes missing from the package")
+            return item
+        try:
+            ink = inkml.read(self.context.package.xml(relationship.target))
+        except (ValueError, KeyError) as error:
+            item.notes.append(f"ink could not be read: {error}")
+            return item
+        document, margin = inkml.svg(ink, fh, fv)
+        left, top, right, bottom = ink.bounds()
+        # The frame holds the stroke points; the pen reaches half its width beyond.
+        sx = item.w / (right - left) if right > left else 360.0
+        sy = item.h / (bottom - top) if bottom > top else 360.0
+        item.x, item.w = item.x - margin * sx, item.w + 2 * margin * sx
+        item.y, item.h = item.y - margin * sy, item.h + 2 * margin * sy
+        item.ink = document
+        return item
 
     def read_shape(self, shape: Element, origin: str, transform: Transform, ancestors: tuple[str, ...],
                    group_fill: Element | None, part: str) -> Item | None:
@@ -842,11 +913,15 @@ class SlideReader:
             if line is not None and line.find(A + "solidFill") is not None:
                 item.line = self.context.color(line.find(A + "solidFill"))
                 item.line_width = emu_to_px(number(line.get("w"), 9525))
+        if non_visual is not None and item.image:
+            self._iguanatex(non_visual, item, part)
         if non_visual is not None:
             media = non_visual.find(f"{P}extLst/{P}ext/{P14}media")
             video = non_visual.find(A + "videoFile")
             audio = non_visual.find(A + "audioFile")
-            if media is not None or video is not None:
+            if audio is not None:
+                item.kind = "audio"
+            elif media is not None or video is not None:
                 item.kind = "video"
                 for rid in ((media.get(R + "embed") if media is not None else None),
                             (video.get(R + "link") if video is not None else None)):
@@ -859,8 +934,42 @@ class SlideReader:
                     if self.context.package.has(relationship.target):
                         item.video = relationship.target
                         break
-            elif audio is not None:
-                item.kind = "audio"
+
+    def _iguanatex(self, non_visual: Element, item: Item, part: str) -> None:
+        """Recover the LaTeX source IguanaTeX keeps in a picture's tags."""
+        tags: dict[str, str] = {}
+        for reference in non_visual.iterfind(f"{P}custDataLst/{P}tags"):
+            relationship = self.context.package.target(part, reference.get(R + "id"))
+            if relationship is None or relationship.external or not self.context.package.has(relationship.target):
+                continue
+            for tag in self.context.package.xml(relationship.target).iter(P + "tag"):
+                tags[tag.get("name", "").upper()] = tag.get("val", "")
+        source = tags.get("LATEXADDIN")
+        if not source:
+            return
+        latex, notes = iguanatex_latex(source)
+        if latex is None:
+            item.notes.extend(notes)
+            item.review = True
+            return
+        item.latex = latex
+        item.notes.extend(notes)
+        base = 10.0
+        option = re.search(r"\\documentclass\[[^\]]*?(\d+)pt", source)
+        if option:
+            base = float(option.group(1))
+        natural = _picture_height_points(self.context.package.read(item.image), tags.get("OUTPUTDPI"))  # type: ignore[arg-type]
+        points = None
+        if natural:
+            # The picture shows the equation at its real size; KaTeX draws
+            # math 1.21 times larger than the surrounding font.
+            points = base * (item.h / 12700) / natural / KATEX_SCALE
+        if points is None or not 4 <= points <= 200:
+            try:
+                points = float(tags.get("IGUANATEXSIZE", "").replace(",", "."))
+            except ValueError:
+                points = None
+        item.latex_points = points
 
     def _graphic(self, shape: Element, item: Item, part: str, transform: Transform, ancestors: tuple[str, ...]) -> None:
         data = shape.find(f"{A}graphic/{A}graphicData")
@@ -892,7 +1001,12 @@ class SlideReader:
                 fill = picture.find(P + "blipFill")
                 if fill is not None:
                     self._blip(fill, item, part)
-            item.notes.append("embedded OLE object (for example MathType or a chart) imported as its preview picture")
+            program = next((ole.get("progId", "") for ole in data.iter(P + "oleObj")), "")
+            if program.lower().startswith(("equation.", "mathtype")):
+                item.review = True
+                item.notes.append(f"equation object ({program}) imported as its preview picture; retype it as LaTeX")
+            else:
+                item.notes.append(f"embedded OLE object ({program or 'unknown program'}) imported as its preview picture")
             return
         if uri.endswith("/diagram"):
             drawing = self._diagram_drawing(data, part)
@@ -1396,8 +1510,13 @@ class ImportResult:
 
 
 class Converter:
-    def __init__(self, package: Package, deck_name: str, figures: str = "figures", include_notes: bool = True):
+    def __init__(self, package: Package, deck_name: str, figures: str = "figures", include_notes: bool = True,
+                 scratch: Path | None = None):
         self.package = package
+        self.scratch = scratch
+        self.converted: dict[str, str] = {}
+        self.posters: dict[str, str] = {}
+        self.missing_tools: dict[str, list[str]] = {}
         self.deck_name = deck_name
         self.figures = figures
         self.include_notes = include_notes
@@ -1442,15 +1561,67 @@ class Converter:
                 stem, suffix = base, "bin"
             suffix = re.sub(r"[^A-Za-z0-9]", "", suffix.split("&")[0].split("?")[0]).lower()[:8] or "bin"
             stem = re.sub(r"[^A-Za-z0-9_-]+", "-", stem).strip("-") or "media"
-            path = f"{self.figures}/{stem}.{suffix}"
-            counter = 2
-            while path in self.files:
-                path = f"{self.figures}/{stem}-{counter}.{suffix}"
-                counter += 1
-            self.files[path] = data
+            # PowerPoint keeps pictures under names such as .bin or .jfif: trust the bytes.
+            kind = conversion.sniff(data)
+            if kind and suffix not in SAME_FORMAT.get(kind, {kind}):
+                suffix = kind
+            path = self._store(stem, suffix, data)
             self.media_hashes[digest] = path
         self.media_names[part] = path
         return path
+
+    def _free(self, stem: str, suffix: str) -> str:
+        path = f"{self.figures}/{stem}.{suffix}"
+        counter = 2
+        while path in self.files:
+            path = f"{self.figures}/{stem}-{counter}.{suffix}"
+            counter += 1
+        return path
+
+    def _store(self, stem: str, suffix: str, data: bytes) -> str:
+        """Write a media file, converted for browsers when a tool on PATH can."""
+        kind = {"tif": "tiff", "jpeg": "jpg"}.get(suffix, suffix)
+        tool = conversion.tool_for(kind)
+        name = MEDIA_NAMES.get(kind, f".{suffix} file")
+        if tool is None or self.scratch is None:
+            path = self._free(stem, suffix)
+            self.files[path] = data
+            return path
+        work = Path(self.scratch) / f"{len(self.files):04d}"
+        work.mkdir(parents=True)
+        source = work / f"source.{suffix}"
+        source.write_bytes(data)
+        try:
+            if kind in conversion.VIDEOS_FOR_FFMPEG:
+                video, poster = conversion.convert_video(source, work, "converted")
+                path = self._free(stem, video.suffix.lstrip("."))
+                self.files[path] = video.read_bytes()
+                poster_path = self._free(f"{stem}-poster", "jpg")
+                self.files[poster_path] = poster.read_bytes()
+                self.posters[path] = poster_path
+            else:
+                image = conversion.convert_image(source, kind, work, "converted")
+                path = self._free(stem, image.suffix.lstrip("."))
+                self.files[path] = image.read_bytes()
+            note = f"{name} converted for browsers with {'Inkscape' if tool == 'inkscape' else 'FFmpeg'}"
+            if tool == "inkscape":
+                note += "; metafile renderers differ, so compare it with PowerPoint"
+            self.converted[path] = note
+            return path
+        except conversion.MissingTool as error:
+            path = self._free(stem, suffix)
+            self.files[path] = data
+            self.missing_tools.setdefault(error.tool, []).append(path)
+            return path
+        except conversion.ConversionFailed as error:
+            path = self._free(stem, suffix)
+            self.files[path] = data
+            self.unsupported_media[path] = f"{name}: conversion failed ({error}); convert it by hand"
+            return path
+        finally:
+            for leftover in work.iterdir():
+                leftover.unlink()
+            work.rmdir()
 
     def cropped(self, part: str, path: str, crop: tuple[float, float, float, float] | None,
                 item: Item | None = None) -> str:
@@ -1674,8 +1845,16 @@ class Converter:
                 f"The PowerPoint slides are {ratio:.3f}:1, but Quarkfoil renders 16:9. Positions are kept as "
                 "percentages, so objects are stretched horizontally; review every slide."
             )
+        for tool, paths in sorted(self.missing_tools.items()):
+            count = len(paths)
+            warnings.append(
+                f"{count} file{'s' if count != 1 else ''} need{'s' if count == 1 else ''} {tool}, which is not installed, "
+                f"to work in browsers ({', '.join(paths[:3])}{', ...' if count > 3 else ''}). Install "
+                f"{conversion.INSTALL_HINTS[tool]}, then import again with --force."
+            )
         for path, reason in sorted(self.unsupported_media.items()):
-            warnings.append(f"{path}: {reason}")
+            if not any(path in paths for paths in self.missing_tools.values()):
+                warnings.append(f"{path}: {reason}")
         return {
             "format": "quarkfoil-import-report",
             "version": 1,
@@ -1879,19 +2058,21 @@ class Converter:
         return path.rsplit(".", 1)[-1].lower() in BROWSER_IMAGES | BROWSER_VIDEOS
 
     def check_media(self, part: str, path: str) -> list[str]:
+        if path in self.converted:
+            return [self.converted[path]]
         suffix = path.rsplit(".", 1)[-1].lower()
         if suffix in BROWSER_IMAGES | BROWSER_VIDEOS:
             return []
-        names = {"emf": "Windows metafile (EMF)", "wmf": "Windows metafile (WMF)", "tif": "TIFF", "tiff": "TIFF",
-                 "wdp": "HD Photo (WDP)", "jxr": "JPEG XR", "avi": "AVI video", "wmv": "WMV video",
-                 "mov": "QuickTime video", "mkv": "Matroska video", "mpg": "MPEG-1 video", "mpeg": "MPEG video"}
-        kind = names.get(suffix, f".{suffix} file")
-        if suffix in ("avi", "mkv"):
-            reason = f"{kind}: browsers cannot play it; re-import it in the editor, which converts it with ffmpeg"
-        elif suffix in ("emf", "wmf"):
-            reason = f"{kind}: browsers cannot display it; convert it to SVG or PNG and update the reference"
+        if path in self.unsupported_media:
+            return [self.unsupported_media[path]]
+        kind = MEDIA_NAMES.get(suffix, f".{suffix} file")
+        tool = conversion.tool_for({"tif": "tiff"}.get(suffix, suffix))
+        verb = "play" if suffix in conversion.VIDEOS_FOR_FFMPEG else "display"
+        if tool:
+            label = "FFmpeg" if tool == "ffmpeg" else "Inkscape"
+            reason = f"{kind}: browsers cannot {verb} it; install {label} and import again with --force to convert it"
         else:
-            reason = f"{kind}: browsers cannot display it; convert it and update the reference"
+            reason = f"{kind}: browsers cannot {verb} it, and Quarkfoil has no converter for it; convert it by hand"
         self.unsupported_media[path] = reason
         return [reason]
 
@@ -1958,11 +2139,19 @@ class Converter:
                 return []
             if item.image:
                 attributes["poster"] = self.media(item.image)
+                notes += [note for note in self.check_media(item.image, attributes["poster"]) if note not in notes]
+            elif attributes.get("src") in self.posters:
+                attributes["poster"] = self.posters[attributes["src"]]
             attributes.update(box(item.x, item.y, item.w, item.h))
             attributes["controls"] = "true"
             attributes.update(common)
-            report.add(identifier, item, "video", "review" if notes else "exact", notes)
+            playable = "src" in attributes and self.media_ok(attributes["src"])
+            report.add(identifier, item, "video", "exact" if playable else "review", notes)
             return [f"::: overlay {{#{identifier} {_attributes(attributes)}}}", ":::"]
+        if kind == "ink":
+            return self.ink(item, prefix, common, report, identifiers)
+        if kind == "picture" and item.latex is not None:
+            return self.latex_overlay(item, prefix, common, report, identifiers)
         if kind == "picture":
             identifier = _unique(f"{prefix}image-{item.sid}", identifiers)
             if not item.image:
@@ -1998,7 +2187,7 @@ class Converter:
             if item.geometry and item.geometry not in ("rect", "custom", "ellipse", "roundRect"):
                 notes.append(f"picture clipped to a {item.geometry} shape shown as a rectangle")
             attributes = {"type": "image", **box(item.x, item.y, item.w, item.h), **common}
-            fidelity = "review" if not self.media_ok(path) else "exact"
+            fidelity = "review" if item.review or not self.media_ok(path) else "exact"
             report.add(identifier, item, "image", fidelity, notes)
             return [f"::: overlay {{#{identifier} {_attributes(attributes)}}}", f"![{_alt(item.description)}]({path}){{{fit}}}", ":::"]
         if kind == "table":
@@ -2168,6 +2357,39 @@ class Converter:
         report.add(identifier, item, kind_name, fidelity, notes)
         return [f"::: overlay {{#{identifier} {_attributes(attributes)}}}", body, ":::"]
 
+    def ink(self, item: Item, prefix: str, common: dict[str, str], report: SlideReport, identifiers: set[str]) -> list[str]:
+        identifier = _unique(f"{prefix}ink-{item.sid}", identifiers)
+        if item.ink is None:
+            report.add(identifier, item, "ink", "dropped", item.notes + [
+                f"was at x={self.pct_x(item.x)}% y={self.pct_y(item.y)}% w={self.pct_x(item.w)}% h={self.pct_y(item.h)}%"
+            ])
+            return []
+        data = item.ink.encode("utf-8")
+        digest = hashlib.sha256(data).hexdigest()
+        path = self.media_hashes.get(digest)
+        if path is None:
+            path = self._free(f"ink-s{len(self.reports):02d}-{item.sid}", "svg")
+            self.files[path] = data
+            self.media_hashes[digest] = path
+        attributes = {"type": "image", "x": self.pct_x(item.x), "y": self.pct_y(item.y),
+                      "w": self.pct_x(item.w), "h": self.pct_y(item.h), **common}
+        report.add(identifier, item, "ink", "approximate", [
+            f"handwritten ink drawn as the SVG {path}; pen pressure is averaged over each stroke"
+        ])
+        return [f"::: overlay {{#{identifier} {_attributes(attributes)}}}", f"![]({path}){{fit=stretch}}", ":::"]
+
+    def latex_overlay(self, item: Item, prefix: str, common: dict[str, str], report: SlideReport,
+                      identifiers: set[str]) -> list[str]:
+        identifier = _unique(f"{prefix}equation-{item.sid}", identifiers)
+        attributes = {"type": "equation", "x": self.pct_x(item.x), "y": self.pct_y(item.y),
+                      "w": self.pct_x(item.w), "h": self.pct_y(item.h), "align": "center"}
+        if item.latex_points:
+            attributes["font-size"] = _em(item.latex_points, EQUATION_POINTS_PER_EM)
+        attributes.update(common)
+        notes = ["IguanaTeX equation rebuilt from its LaTeX source instead of its picture", *item.notes]
+        report.add(identifier, item, "equation", "review" if item.review else "approximate", notes)
+        return [f"::: overlay {{#{identifier} {_attributes(attributes)}}}", "\\[\n" + item.latex + "\n\\]", ":::"]
+
     def line(self, item: Item, prefix: str, common: dict[str, str], report: SlideReport, identifiers: set[str]) -> list[str]:
         if item.geometry in CURVED_CONNECTORS:
             item.custom = _curved_connector(item)
@@ -2332,3 +2554,89 @@ def _section_heading(name: str, used: set[str]) -> str:
     slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or "section"
     identifier = _unique(slug, used)
     return f"# {_escape_heading(name)} {{#{identifier} .section}}"
+
+
+def _picture_height_points(data: bytes, dpi: str | None) -> float | None:
+    """A picture's natural height in points: PNG pixels at its DPI, or an EMF's frame."""
+    if data.startswith(b"\x89PNG\r\n\x1a\n") and len(data) >= 24:
+        height = struct.unpack(">I", data[20:24])[0]
+        try:
+            resolution = float((dpi or "1200").replace(",", "."))
+        except ValueError:
+            resolution = 1200.0
+        return height / resolution * 72 if resolution > 0 else None
+    if len(data) >= 44 and data[40:44] == b" EMF":
+        _, top, _, bottom = struct.unpack("<4i", data[24:40])  # rclFrame, in 0.01 mm
+        return (bottom - top) / 2540 * 72 if bottom > top else None
+    return None
+
+
+_DISPLAY_ENVIRONMENTS = {
+    "equation": None, "equation*": None, "displaymath": None, "math": None,
+    "align": "aligned", "align*": "aligned", "flalign": "aligned", "flalign*": "aligned",
+    "alignat": "alignedat", "alignat*": "alignedat", "gather": "gathered", "gather*": "gathered",
+    "multline": "gathered", "multline*": "gathered", "eqnarray": "aligned", "eqnarray*": "aligned",
+}
+
+
+def iguanatex_latex(source: str) -> tuple[str | None, list[str]]:
+    """The math of an IguanaTeX document, ready for ``\\[ ... \\]``, and notes about it.
+
+    Returns ``None`` when the document is not a single equation: prose with
+    inline math, TikZ, or several displays are left as the picture for review.
+    """
+    notes: list[str] = []
+    begin, end = source.find("\\begin{document}"), source.rfind("\\end{document}")
+    preamble = source[:begin] if begin >= 0 else ""
+    body = source[begin + len("\\begin{document}"):end] if begin >= 0 and end > begin else source
+    body = re.sub(r"(?<!\\)%.*", "", body).strip()
+    body = re.sub(r"^\\(?:pagestyle|thispagestyle)\{[^}]*\}\s*", "", body).strip()
+    for match in re.finditer(r"\\usepackage(?:\[[^\]]*\])?\{([^}]*)\}", preamble):
+        unknown = [name.strip() for name in match.group(1).split(",") if name.strip() not in KATEX_PACKAGES]
+        if unknown:
+            notes.append("LaTeX package " + ", ".join(unknown) + " may use commands KaTeX lacks")
+    macros = []
+    for match in re.finditer(r"\\(?:re)?newcommand\*?\s*\{?\\[A-Za-z]+\}?(?:\[\d\])?(\{(?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*\})", preamble):
+        macros.append(match.group(0).replace("command*", "command"))
+    for match in re.finditer(r"\\DeclareMathOperator\*?\s*\{(\\[A-Za-z]+)\}\s*\{([^{}]*)\}", preamble):
+        macros.append(f"\\newcommand{{{match.group(1)}}}{{\\operatorname{{{match.group(2)}}}}}")
+    for match in re.finditer(r"\\def\s*\\[A-Za-z]+\s*(\{(?:[^{}]|\{[^{}]*\})*\})", preamble):
+        macros.append(match.group(0))
+    if "tikz" in preamble or "\\begin{tikzpicture}" in body:
+        return None, ["IguanaTeX TikZ drawing kept as its picture"]
+    inline = False
+    math = None
+    patterns = (r"\\\[(.*)\\\]", r"\$\$(.*)\$\$", r"\\\((.*)\\\)")
+    for pattern in patterns:
+        found = re.fullmatch(pattern, body, re.DOTALL)
+        if found:
+            math = found.group(1).strip()
+            inline = pattern.startswith(r"\\\(")
+            break
+    if math is None:
+        found = re.fullmatch(r"\$([^$]*)\$", body, re.DOTALL)
+        if found:
+            math, inline = found.group(1).strip(), True
+    if math is None:
+        found = re.fullmatch(r"\\begin\{([a-z]+\*?)\}(.*)\\end\{\1\}", body, re.DOTALL)
+        if found and found.group(1) in _DISPLAY_ENVIRONMENTS:
+            inner = found.group(2).strip()
+            if found.group(1).startswith("alignat"):
+                columns = re.match(r"\{\d+\}", inner)
+                inner = inner[columns.end():] if columns else inner
+            replacement = _DISPLAY_ENVIRONMENTS[found.group(1)]
+            if replacement == "alignedat":
+                replacement = "aligned"
+            math = f"\\begin{{{replacement}}}{inner}\\end{{{replacement}}}" if replacement else inner
+    if math is None:
+        return None, [("IguanaTeX picture holds text or several equations, not a single equation; "
+                       "its LaTeX source is in the PowerPoint file")]
+    math = re.sub(r"\\(?:label|tag\*?)\{[^}]*\}|\\(?:nonumber|notag)\b", "", math).strip()
+    if "\n\n" in math:
+        math = re.sub(r"\n\s*\n", "\n", math)
+    if inline:
+        math = "\\textstyle " + math
+    if macros:
+        math = " ".join(macros) + "\n" + math
+        notes.append("preamble macros copied into the equation")
+    return math, notes

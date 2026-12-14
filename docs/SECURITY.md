@@ -24,6 +24,9 @@ Quarkfoil is a local editing tool, not a hardened multi-user web service.
   decompressed, and output file names are generated, not taken from the
   archive. Pictures or videos linked from the internet are reported, not
   fetched. Only `http`, `https`, and `mailto` hyperlinks are kept.
+  Pictures and videos that browsers cannot show are handed to FFmpeg or
+  Inkscape, when installed, as files in a private folder beside the
+  destination; keep those tools up to date, since they parse the file's media.
 - The online icon picker contacts Iconify only after an explicit search. Results
   are restricted to an allowlist, downloaded by the local server, checked for
   active or externally loaded SVG content, and then used through `<img>` like

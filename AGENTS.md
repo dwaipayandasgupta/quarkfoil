@@ -48,7 +48,8 @@ app/modules/player.js      Presentation-only static player
 src/scientific_slides/     Python launcher, local server, exporter, printer
 src/scientific_slides/downloader.py  Published-talk project reconstruction
 src/scientific_slides/browser.py     Headless browser driver (CDP and WebDriver BiDi)
-src/scientific_slides/importers/     PowerPoint import: package, OMML-to-LaTeX, converter
+src/scientific_slides/importers/     PowerPoint import: package, OMML-to-LaTeX, InkML, converter
+src/scientific_slides/media.py       FFmpeg and Inkscape conversions for video, TIFF, metafiles
 example/                   Maintained sample presentation and figures
 tests/                     Python tests and the Edge browser CI harness
 docs/                      User, format, security, export, and developer docs
@@ -209,6 +210,13 @@ The distribution and command-line tool are named `quarkfoil`.
   must parse without diagnostics; the report repeats any that occur.
 - Prefer native Quarkfoil objects. Fall back to an SVG drawing in `figures/`
   only for geometry no primitive represents, and never rasterize.
+- Every picture and video must end up in a browser format. Name media by
+  their sniffed bytes, not their archive extension. Convert other formats with
+  tools on `PATH` through `media.py` (FFmpeg for video and TIFF, Inkscape for
+  metafiles), never with a new Python dependency. A missing tool leaves the
+  original, marked `review`, with a warning naming the tool to install.
+- Equations become LaTeX whenever the file holds their source: Office Math
+  and IguanaTeX tags. Draw ink from its InkML strokes, not its EMF fallback.
 - Keep PowerPoint geometry when the structure is uncertain. A grid layout is
   chosen only when the slide's content clearly is one; a title stays a
   Quarkfoil title only where Quarkfoil would draw it uncovered.

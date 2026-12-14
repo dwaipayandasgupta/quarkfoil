@@ -82,11 +82,17 @@ def import_presentation(
     from .ooxml import Package, PackageError
     from .pptx import Converter
 
+    # Media conversions run beside the destination, which has room for the
+    # project anyway; a system temporary directory may be a small RAM disk.
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    scratch = Path(tempfile.mkdtemp(prefix=f".{destination.name}-media-", dir=destination.parent))
     try:
         with Package(source) as package:
-            result = Converter(package, deck_name, include_notes=include_notes).convert(source.name)
+            result = Converter(package, deck_name, include_notes=include_notes, scratch=scratch).convert(source.name)
     except PackageError as error:
         raise PresentationImportError(str(error)) from error
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
 
     deck_text = result.files[deck_name].decode("utf-8")
     diagnostics = [
@@ -99,7 +105,6 @@ def import_presentation(
     report_file = report_name(deck_name)
     files[report_file] = (json.dumps(report, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
 
-    destination.parent.mkdir(parents=True, exist_ok=True)
     temporary = Path(tempfile.mkdtemp(prefix=f".{destination.name}-", dir=destination.parent))
     try:
         for relative, data in files.items():

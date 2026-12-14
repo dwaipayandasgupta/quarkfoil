@@ -136,8 +136,8 @@ class DeckInitializationTests(unittest.TestCase):
 
     def test_mp4_plan_reuses_compatible_streams(self) -> None:
         with (
-            mock.patch("scientific_slides.server._video_codecs", return_value=("h264", "aac")),
-            mock.patch("scientific_slides.server._ffmpeg_encoders", return_value=set()),
+            mock.patch("scientific_slides.media.video_codecs", return_value=("h264", "aac")),
+            mock.patch("scientific_slides.media.ffmpeg_encoders", return_value=set()),
         ):
             suffix, command = _video_conversion_plan(self.root / "video.mkv")
         self.assertEqual(suffix, ".mp4")
@@ -145,13 +145,25 @@ class DeckInitializationTests(unittest.TestCase):
 
     def test_mp4_plan_only_encodes_incompatible_stream(self) -> None:
         with (
-            mock.patch("scientific_slides.server._video_codecs", return_value=("h264", "opus")),
-            mock.patch("scientific_slides.server._ffmpeg_encoders", return_value={"libx264"}),
+            mock.patch("scientific_slides.media.video_codecs", return_value=("h264", "opus")),
+            mock.patch("scientific_slides.media.ffmpeg_encoders", return_value={"libx264"}),
         ):
             suffix, command = _video_conversion_plan(self.root / "video.mkv")
         self.assertEqual(suffix, ".mp4")
         self.assertEqual(command[0:2], ["-c:v", "copy"])
         self.assertIn("aac", command)
+
+    def test_uncompressed_video_is_encoded_for_browsers(self) -> None:
+        with (
+            mock.patch("scientific_slides.media.video_codecs", return_value=("rawvideo", None)),
+            mock.patch("scientific_slides.media.ffmpeg_encoders", return_value={"libx264"}),
+        ):
+            suffix, command = _video_conversion_plan(self.root / "video.avi")
+        self.assertEqual(suffix, ".mp4")
+        self.assertEqual(command[0:2], ["-c:v", "libx264"])
+        # Browsers play H.264 only as 4:2:0 with even dimensions.
+        self.assertEqual(command[command.index("-pix_fmt") + 1], "yuv420p")
+        self.assertIn("scale=trunc(iw/2)*2:trunc(ih/2)*2", command)
 
 
 class ServerTests(unittest.TestCase):

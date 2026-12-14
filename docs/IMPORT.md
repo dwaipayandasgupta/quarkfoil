@@ -22,6 +22,27 @@ refine the deck from a list instead of comparing every slide by eye.
 The converter reads the package with the Python standard library. It needs
 neither PowerPoint nor LibreOffice, and it never changes the source file.
 
+## Media that browsers cannot show
+
+Pictures and videos are named by what their bytes are, not by the extension
+PowerPoint gave them: a photo stored as `image7.bin` or `photo.jfif` becomes
+`image7.png` or `photo.jpg`. Formats that browsers cannot show are converted
+with tools found on `PATH`:
+
+| Format | Tool | Result |
+|---|---|---|
+| AVI, WMV, MOV, MKV, MPEG video | [FFmpeg](https://ffmpeg.org) | H.264 MP4 (or WebM) with a poster frame |
+| TIFF pictures | FFmpeg | PNG |
+| EMF and WMF metafiles | [Inkscape](https://inkscape.org) | SVG |
+
+Install them with your package manager, for example
+`sudo apt install ffmpeg inkscape`, `brew install ffmpeg` and
+`brew install --cask inkscape`, or `winget install ffmpeg` and
+`winget install Inkscape.Inkscape`. Without them the original file is copied,
+marked `review`, and a warning says which tool to install; import again with
+`--force` afterwards. Metafile renderers disagree with each other, so compare a
+converted EMF with PowerPoint. Audio is not imported.
+
 ## What is converted
 
 | PowerPoint | Quarkfoil |
@@ -32,6 +53,8 @@ neither PowerPoint nor LibreOffice, and it never changes the source file.
 | Anything else | layout 0 (or Free) with every object at its PowerPoint position |
 | Text: bullets, numbering, levels, bold, italic, links, sub- and superscripts | Markdown |
 | Native equations (Office Math) | LaTeX, inline or display |
+| IguanaTeX equations | LaTeX from the source IguanaTeX stores with the picture, sized like the picture |
+| Pen and highlighter ink | SVG drawings in `figures/`, from the recorded strokes |
 | Pictures, including SVG versions | files in `figures/`; crops, mirroring, and elliptical clips are kept |
 | Videos embedded in the file | video overlays with their poster frames |
 | Rectangles, ellipses, callouts, braces, stars, arcs, and similar | native shapes with their fill, outline, dash, and labels |
@@ -62,8 +85,8 @@ for every object its Quarkfoil ID, its PowerPoint name, and a fidelity:
 | `review` | Present but probably wrong, for example a picture format browsers cannot show. |
 | `dropped` | Not in the deck; `notes` says what it was and where. |
 
-The top-level `warnings` name files that need converting (EMF and WMF
-metafiles, TIFF pictures, AVI video, audio) and slide-wide losses such as exit
+The top-level `warnings` name files that browsers cannot show and that were
+not converted, with the tool to install, and slide-wide losses such as exit
 animations and motion paths. `diagnostics` repeats any problem the Quarkfoil
 parser finds in the generated deck; it should be empty.
 
@@ -83,7 +106,10 @@ leave it behind.
   for curved block arrows, native arcs. A few rare presets are dropped and
   reported. Gradients use their first color; patterns their foreground.
 - **Charts and OLE objects.** Charts are reported, not drawn. Embedded objects
-  such as MathType equations use their preview picture, often an EMF file.
+  use their preview picture. Equation Editor and MathType objects keep only
+  that picture and are marked `review`: retype them as LaTeX.
+- **Ink.** Strokes keep their color and pen width; pressure is averaged over
+  each stroke rather than varying along it.
 - **Animations.** Only entrance effects become fragments. Exit, emphasis, and
   motion effects are reported.
 - **Aspect ratio.** Quarkfoil renders 16:9. A 4:3 deck keeps its positions as
